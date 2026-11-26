@@ -20,16 +20,27 @@ class WorkManagerScheduler(private val context: Context) {
 
     companion object {
         private const val TAG = "WorkManagerScheduler"
-        private val INSTAGRAM_REEL_PATTERN = Pattern.compile(
-            """https?://(?:www\.)?instagram\.com/(?:reel|p|reels)/([A-Za-z0-9_-]+)""",
+        private val INSTAGRAM_MEDIA_PATTERN = Pattern.compile(
+            """https?://(?:www\.|m\.)?instagram\.com/(reel|p|reels)/([A-Za-z0-9_-]+)""",
             Pattern.CASE_INSENSITIVE
         )
 
         fun extractShortcode(text: String): String? {
-            val matcher = INSTAGRAM_REEL_PATTERN.matcher(text)
-            return if (matcher.find()) {
-                matcher.group(1)
-            } else null
+            val matcher = INSTAGRAM_MEDIA_PATTERN.matcher(text)
+            return if (matcher.find()) matcher.group(2) else null
+        }
+
+        /**
+         * Normalizes any Instagram /reel/, /reels/, or /p/ URL, preserving `/p/` vs `/reel/`
+         * while stripping query tracking params like `?avpt=...`, `?igsh=...`.
+         */
+        fun normalizeInstagramUrl(text: String): Pair<String, String>? {
+            val matcher = INSTAGRAM_MEDIA_PATTERN.matcher(text)
+            if (!matcher.find()) return null
+            val kind = matcher.group(1)?.lowercase() ?: "reel"
+            val shortcode = matcher.group(2) ?: return null
+            val canonicalPath = if (kind == "p") "p" else "reel"
+            return shortcode to "https://www.instagram.com/$canonicalPath/$shortcode/"
         }
 
         fun normalizeUrl(shortcode: String): String {
@@ -38,10 +49,9 @@ class WorkManagerScheduler(private val context: Context) {
     }
 
     suspend fun enqueueReel(sharedText: String, forceReanalyze: Boolean = false): EnqueueResult = withContext(Dispatchers.IO) {
-        val shortcode = extractShortcode(sharedText)
-            ?: return@withContext EnqueueResult.InvalidUrl("No valid Instagram reel URL found in shared text")
+        val (shortcode, cleanUrl) = normalizeInstagramUrl(sharedText)
+            ?: return@withContext EnqueueResult.InvalidUrl("No valid Instagram reel or post URL found")
 
-        val cleanUrl = normalizeUrl(shortcode)
         val db = SavyorDatabase.getInstance(context)
         val reelDao = db.reelDao()
         val settings = EncryptedSettingsManager(context)
@@ -64,7 +74,7 @@ class WorkManagerScheduler(private val context: Context) {
                 )
                 reelDao.insert(newReel)
                 isNew = true
-                Log.i(TAG, "Created new reel entry for $shortcode in database")
+                Log.i(TAG, "Created new entry for $shortcode ($cleanUrl) in database")
             } else if (existingReel.processingState == "COMPLETED" && !forceReanalyze) {
                 Log.i(TAG, "Reel $shortcode is already processed and saved")
                 return@withContext EnqueueResult.Success(shortcode, isNew = false)
@@ -81,7 +91,6 @@ class WorkManagerScheduler(private val context: Context) {
                 Log.i(TAG, "Resetting reel $shortcode to QUEUED (forceReanalyze=$forceReanalyze)")
             }
 
-            // Build WorkRequest with network constraints
             val constraints = Constraints.Builder()
                 .setRequiredNetworkType(
                     if (settings.isWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
@@ -103,11 +112,11 @@ class WorkManagerScheduler(private val context: Context) {
                 workRequest
             )
 
-            Log.i(TAG, "Enqueued WorkManager job for reel $shortcode")
+            Log.i(TAG, "Enqueued WorkManager job for $shortcode")
             EnqueueResult.Success(shortcode, isNew = isNew)
         } catch (e: Exception) {
             val err = e.message ?: e.toString()
-            Log.e(TAG, "Failed enqueueing reel $shortcode: $err", e)
+            Log.e(TAG, "Failed enqueueing $shortcode: $err", e)
             EnqueueResult.Error(err)
         }
     }

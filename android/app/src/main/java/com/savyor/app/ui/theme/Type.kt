@@ -2,104 +2,117 @@ package com.savyor.app.ui.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.savyor.app.R
 
-val SavyorSansFamily = FontFamily.SansSerif
+val SavyorDisplayFamily = FontFamily(
+    Font(R.font.bricolage_grotesque_regular, FontWeight.Normal),
+    Font(R.font.bricolage_grotesque_medium, FontWeight.Medium),
+    Font(R.font.bricolage_grotesque_semibold, FontWeight.SemiBold)
+)
+
+val SavyorSansFamily = FontFamily(
+    Font(R.font.inter_regular, FontWeight.Normal),
+    Font(R.font.inter_medium, FontWeight.Medium),
+    Font(R.font.inter_semibold, FontWeight.SemiBold)
+)
+
 val SavyorMonoFamily = FontFamily.Monospace
 
 val SavyorTypography = Typography(
-    // App Brand / Screen Title
+    // App Masthead & Screen Titles (Savyor, Settings, Manage Categories)
     headlineSmall = TextStyle(
-        fontFamily = SavyorSansFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 21.sp,
-        lineHeight = 26.sp,
+        fontFamily = SavyorDisplayFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 23.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.4).sp
+    ),
+    // Reel Detail Headline
+    headlineMedium = TextStyle(
+        fontFamily = SavyorDisplayFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 25.sp,
+        lineHeight = 31.sp,
         letterSpacing = (-0.5).sp
     ),
-    // Detail Reel Hero Title
-    headlineMedium = TextStyle(
-        fontFamily = SavyorSansFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.6).sp
-    ),
     headlineLarge = TextStyle(
-        fontFamily = SavyorSansFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 26.sp,
-        lineHeight = 32.sp,
+        fontFamily = SavyorDisplayFamily,
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 28.sp,
+        lineHeight = 34.sp,
         letterSpacing = (-0.6).sp
     ),
     // Sheet & Dialog Title
     titleLarge = TextStyle(
-        fontFamily = SavyorSansFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = SavyorDisplayFamily,
+        fontWeight = FontWeight.Medium,
         fontSize = 19.sp,
         lineHeight = 24.sp,
-        letterSpacing = (-0.3).sp
+        letterSpacing = (-0.25).sp
     ),
-    // Card Title
+    // Library Card & Row Title
     titleMedium = TextStyle(
         fontFamily = SavyorSansFamily,
-        fontWeight = FontWeight.SemiBold,
-        fontSize = 15.sp,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.5.sp,
         lineHeight = 20.sp,
-        letterSpacing = (-0.2).sp
+        letterSpacing = (-0.15).sp
     ),
     titleSmall = TextStyle(
         fontFamily = SavyorSansFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         fontSize = 13.sp,
         lineHeight = 18.sp,
         letterSpacing = (-0.1).sp
     ),
+    // Reading body
     bodyLarge = TextStyle(
         fontFamily = SavyorSansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 15.sp,
-        lineHeight = 22.sp,
+        lineHeight = 23.sp,
         letterSpacing = 0.sp
     ),
-    // Body / USE WHEN / MY NOTE
     bodyMedium = TextStyle(
         fontFamily = SavyorSansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.5.sp,
-        lineHeight = 21.sp,
+        lineHeight = 21.5.sp,
         letterSpacing = 0.sp
     ),
     // Secondary Subtitles & Handles
     bodySmall = TextStyle(
         fontFamily = SavyorSansFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 12.sp,
-        lineHeight = 16.sp,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.5.sp,
+        lineHeight = 17.sp,
         letterSpacing = 0.sp
     ),
     labelLarge = TextStyle(
         fontFamily = SavyorSansFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         fontSize = 13.5.sp,
         lineHeight = 18.sp,
-        letterSpacing = (-0.1).sp
+        letterSpacing = 0.sp
     ),
-    // Status Pills & Timestamps
+    // Calm Pills & Timestamps
     labelMedium = TextStyle(
-        fontFamily = SavyorMonoFamily,
-        fontWeight = FontWeight.Bold,
-        fontSize = 10.sp,
-        lineHeight = 12.sp,
-        letterSpacing = 0.7.sp
-    ),
-    // Section Overlines (APPEARANCE, STATUS, VISUAL MOMENTS)
-    labelSmall = TextStyle(
-        fontFamily = SavyorMonoFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontFamily = SavyorSansFamily,
+        fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp,
-        letterSpacing = 1.0.sp
+        letterSpacing = 0.1.sp
+    ),
+    // Quiet sentence-case Section Labels (Appearance, Gemini AI, Downloads, Storage)
+    labelSmall = TextStyle(
+        fontFamily = SavyorSansFamily,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.5.sp,
+        lineHeight = 16.sp,
+        letterSpacing = 0.sp
     )
 )

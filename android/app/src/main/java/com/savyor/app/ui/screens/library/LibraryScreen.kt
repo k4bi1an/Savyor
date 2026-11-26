@@ -1,16 +1,15 @@
 package com.savyor.app.ui.screens.library
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -23,16 +22,11 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
-import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
-import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.PlayCircleOutline
@@ -40,26 +34,26 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
+import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
-import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -69,25 +63,35 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import com.savyor.app.data.local.entity.CategoryEntity
 import com.savyor.app.data.local.entity.ReelEntity
-import com.savyor.app.ui.components.SavyorMiniEmblem
-import com.savyor.app.ui.components.StatusBadge
+import com.savyor.app.ui.components.BulkImportSheet
 import com.savyor.app.ui.components.springPressClickable
 import com.savyor.app.ui.theme.*
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.roundToInt
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+private const val DROP_TARGET_TRASH = "__TRASH__"
+private const val DROP_CAT_PREFIX = "__CAT__:"
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
@@ -97,7 +101,6 @@ fun LibraryScreen(
 ) {
     val colors = LocalSavyorColors.current
     val categories by viewModel.categories.collectAsState()
-    val activeJobs by viewModel.activeJobs.collectAsState()
     val reels by viewModel.reels.collectAsState()
     val baseFilteredReels by viewModel.baseFilteredReels.collectAsState()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
@@ -110,33 +113,63 @@ fun LibraryScreen(
     val pendingAppUpdate by viewModel.pendingAppUpdate.collectAsState()
     val isDownloadingAppUpdate by viewModel.isDownloadingAppUpdate.collectAsState()
     val appUpdateDownloadProgress by viewModel.appUpdateDownloadProgress.collectAsState()
+    val pendingDeleteBanner by viewModel.pendingDeleteBanner.collectAsState()
+    val discoveredImportItems by viewModel.discoveredImportItems.collectAsState()
+    val bulkImportStatus by viewModel.bulkImportStatus.collectAsState()
 
     val haptic = LocalHapticFeedback.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    var showAddDialog by remember { mutableStateOf(false) }
+    var showAddSheet by remember { mutableStateOf(false) }
+    var showBulkImportSheet by remember { mutableStateOf(false) }
     var showAddTopicDialog by remember { mutableStateOf(false) }
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showDateRangePicker by remember { mutableStateOf(false) }
-    var isSearchExpanded by remember { mutableStateOf(false) }
+    var showCustomDatePicker by remember { mutableStateOf(false) }
+    var isSearchFocused by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
 
-    // Drag-and-drop state shared across Grid, List, and Compact views
+    val bulkImportFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.discoverBulkImportFromUri(uri)
+        }
+    }
+
+    // Silky drag-and-drop state
     var rootCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     var draggingReel by remember { mutableStateOf<ReelEntity?>(null) }
     var dragFingerInRoot by remember { mutableStateOf(Offset.Zero) }
     val dropTargetBounds = remember { mutableStateMapOf<String, Rect>() }
-    var hoveredCategory by remember { mutableStateOf<String?>(null) }
+    var hoveredTargetKey by remember { mutableStateOf<String?>(null) }
+
+    val smoothGhostFinger by animateOffsetAsState(
+        targetValue = dragFingerInRoot,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "smooth_drag_ghost"
+    )
 
     fun updateHoverForFinger(fingerInRoot: Offset) {
-        val hit = dropTargetBounds.entries.firstOrNull { (_, rect) ->
-            rect.inflate(14f).contains(fingerInRoot)
+        val hit = dropTargetBounds.entries.firstOrNull { (key, rect) ->
+            val inflated = if (key.startsWith(DROP_CAT_PREFIX)) {
+                Rect(
+                    left = rect.left - 48f,
+                    top = rect.top - 10f,
+                    right = rect.right + 64f,
+                    bottom = rect.bottom + 10f
+                )
+            } else {
+                rect.inflate(22f)
+            }
+            inflated.contains(fingerInRoot)
         }?.key
-        if (hit != hoveredCategory) {
+        if (hit != hoveredTargetKey) {
             if (hit != null) {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             }
-            hoveredCategory = hit
+            hoveredTargetKey = hit
         }
     }
 
@@ -144,7 +177,7 @@ fun LibraryScreen(
         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
         draggingReel = reel
         dragFingerInRoot = fingerInRoot
-        hoveredCategory = null
+        hoveredTargetKey = null
     }
 
     fun moveReelDrag(delta: Offset) {
@@ -154,26 +187,33 @@ fun LibraryScreen(
 
     fun endReelDrag() {
         val dragged = draggingReel
-        val target = hoveredCategory
+        val target = hoveredTargetKey
         draggingReel = null
-        hoveredCategory = null
+        hoveredTargetKey = null
         if (dragged != null && target != null) {
-            viewModel.moveReelToCategory(dragged, target)
+            if (target == DROP_TARGET_TRASH) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                viewModel.softDeleteReel(dragged)
+            } else if (target.startsWith(DROP_CAT_PREFIX)) {
+                val categoryName = target.removePrefix(DROP_CAT_PREFIX)
+                viewModel.moveReelToCategory(dragged, categoryName)
+            }
         }
     }
 
     fun cancelReelDrag() {
         draggingReel = null
-        hoveredCategory = null
+        hoveredTargetKey = null
     }
 
     BackHandler(enabled = draggingReel != null) {
         cancelReelDrag()
     }
 
-    BackHandler(enabled = isSearchExpanded && draggingReel == null) {
+    val isSearchActive = isSearchFocused || searchQuery.isNotEmpty()
+    BackHandler(enabled = isSearchActive && draggingReel == null) {
         viewModel.setSearchQuery("")
-        isSearchExpanded = false
+        isSearchFocused = false
         focusManager.clearFocus()
         keyboardController?.hide()
     }
@@ -182,7 +222,6 @@ fun LibraryScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val chipListState = rememberLazyListState()
 
-    // Top category bar drag-and-drop reorder state
     var orderedCategories by remember(categories) { mutableStateOf(categories) }
     var draggingCategoryId by remember { mutableStateOf<Long?>(null) }
     var dragCatFingerX by remember { mutableFloatStateOf(0f) }
@@ -221,43 +260,14 @@ fun LibraryScreen(
             (if (dateFilter !is DateFilter.AnyTime) 1 else 0)
     }
 
-    // Smooth scroll tuck/reveal for the category filter dock behind the pinned header capsule
-    val density = LocalDensity.current
-    val collapseHeightPx = with(density) { 52.dp.toPx() }
-    var dockOffsetPx by remember { mutableFloatStateOf(0f) }
-
-    val canCollapse = !isSearchExpanded && reels.size > 4 && draggingCategoryId == null && draggingReel == null
-    LaunchedEffect(canCollapse) {
-        if (!canCollapse) dockOffsetPx = 0f
-    }
-
-    val nestedScrollConnection = remember(canCollapse, collapseHeightPx) {
-        object : NestedScrollConnection {
-            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (!canCollapse) return Offset.Zero
-                val delta = available.y
-                val newOffset = (dockOffsetPx + delta).coerceIn(-collapseHeightPx, 0f)
-                dockOffsetPx = newOffset
-                return Offset.Zero
-            }
-        }
-    }
-
     LaunchedEffect(Unit) {
         viewModel.snackbarMessage.collect { msg ->
             snackbarHostState.showSnackbar(msg)
         }
     }
 
-    LaunchedEffect(isSearchExpanded) {
-        if (isSearchExpanded) {
-            searchFocusRequester.requestFocus()
-        }
-    }
-
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val density = LocalDensity.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val listTopPadding = statusBarTop + 120.dp
     val listBottomPadding = navBarBottom + 104.dp
 
     val pullRefreshState = rememberPullToRefreshState()
@@ -276,679 +286,627 @@ fun LibraryScreen(
             .fillMaxSize()
             .background(colors.bgCanvas)
             .onGloballyPositioned { rootCoords = it }
-            .nestedScroll(nestedScrollConnection)
-            .nestedScroll(pullRefreshState.nestedScrollConnection)
     ) {
-        // 1. Full-Bleed Swipeable HorizontalPager Feed Underneath Floating Chrome
-        val hasActiveFilters = searchQuery.isNotBlank() || starredOnly || selectedCategory != "All" ||
-            selectedStatus != "All" || dateFilter !is DateFilter.AnyTime
-
-        HorizontalPager(
-            state = pagerState,
-            userScrollEnabled = draggingReel == null && draggingCategoryId == null,
-            beyondBoundsPageCount = 1,
-            modifier = Modifier.fillMaxSize()
-        ) { pageIndex ->
-            val pageCategory = categoryPages.getOrNull(pageIndex) ?: "All"
-            val pageReels = remember(baseFilteredReels, pageCategory) {
-                if (pageCategory == "All") baseFilteredReels
-                else baseFilteredReels.filter { it.category == pageCategory }
-            }
-            val pageJobs = remember(activeJobs, pageCategory) {
-                if (pageCategory == "All") activeJobs
-                else activeJobs.filter { it.category == pageCategory }
-            }
-
-            Crossfade(
-                targetState = pageReels.isEmpty() && pageJobs.isEmpty(),
-                animationSpec = tween(200),
-                label = "page_empty_crossfade"
-            ) { isEmptyPage ->
-                if (isEmptyPage) {
-                    Box(modifier = Modifier.fillMaxSize().padding(top = listTopPadding, bottom = listBottomPadding)) {
-                        if (hasActiveFilters) {
-                            EmptySearchView(
-                                query = searchQuery,
-                                onClearSearch = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    viewModel.clearAllFilters()
-                                }
-                            )
-                        } else {
-                            EmptyLibraryView(onAddClick = { showAddDialog = true })
-                        }
-                    }
-                } else {
-                    AnimatedContent(
-                        targetState = viewMode,
-                        transitionSpec = {
-                            fadeIn(tween(220)) togetherWith fadeOut(tween(180))
-                        },
-                        label = "view_mode_transition"
-                    ) { mode ->
-                        when (mode) {
-                            ViewMode.GRID -> {
-                                LazyVerticalGrid(
-                                    columns = GridCells.Fixed(2),
-                                    userScrollEnabled = draggingReel == null && draggingCategoryId == null,
-                                    contentPadding = PaddingValues(
-                                        top = listTopPadding,
-                                        bottom = listBottomPadding,
-                                        start = 12.dp,
-                                        end = 12.dp
-                                    ),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    if (pageJobs.isNotEmpty()) {
-                                        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(2) }) {
-                                            ActiveJobsSection(pageJobs)
-                                        }
-                                    }
-                                    items(pageReels, key = { it.id }) { reel ->
-                                        Box(
-                                            modifier = Modifier
-                                                .animateItemPlacement(spring(stiffness = Spring.StiffnessMediumLow))
-                                                .reelDragSource(
-                                                    reel = reel,
-                                                    isDragging = draggingReel?.shortcode == reel.shortcode,
-                                                    dragScale = 0.95f,
-                                                    onStartDrag = ::startReelDrag,
-                                                    onMoveDrag = ::moveReelDrag,
-                                                    onEndDrag = ::endReelDrag,
-                                                    onCancelDrag = ::cancelReelDrag
-                                                )
-                                        ) {
-                                            ReelGridCard(
-                                                reel = reel,
-                                                clickEnabled = draggingReel == null,
-                                                onClick = { onNavigateToDetail(reel.shortcode) },
-                                                onRetry = { viewModel.retryReel(reel.cleanUrl) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            ViewMode.LIST -> {
-                                LazyColumn(
-                                    userScrollEnabled = draggingReel == null && draggingCategoryId == null,
-                                    contentPadding = PaddingValues(
-                                        top = listTopPadding,
-                                        bottom = listBottomPadding,
-                                        start = 12.dp,
-                                        end = 12.dp
-                                    ),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    if (pageJobs.isNotEmpty()) {
-                                        item { ActiveJobsSection(pageJobs) }
-                                    }
-                                    items(pageReels, key = { it.id }) { reel ->
-                                        Box(
-                                            modifier = Modifier
-                                                .animateItemPlacement(spring(stiffness = Spring.StiffnessMediumLow))
-                                                .reelDragSource(
-                                                    reel = reel,
-                                                    isDragging = draggingReel?.shortcode == reel.shortcode,
-                                                    dragScale = 0.97f,
-                                                    onStartDrag = ::startReelDrag,
-                                                    onMoveDrag = ::moveReelDrag,
-                                                    onEndDrag = ::endReelDrag,
-                                                    onCancelDrag = ::cancelReelDrag
-                                                )
-                                        ) {
-                                            ReelListRow(
-                                                reel = reel,
-                                                clickEnabled = draggingReel == null,
-                                                onClick = { onNavigateToDetail(reel.shortcode) },
-                                                onRetry = { viewModel.retryReel(reel.cleanUrl) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-
-                            ViewMode.COMPACT -> {
-                                LazyColumn(
-                                    userScrollEnabled = draggingReel == null && draggingCategoryId == null,
-                                    contentPadding = PaddingValues(
-                                        top = listTopPadding,
-                                        bottom = listBottomPadding,
-                                        start = 16.dp,
-                                        end = 16.dp
-                                    ),
-                                    modifier = Modifier.fillMaxSize()
-                                ) {
-                                    if (pageJobs.isNotEmpty()) {
-                                        item { ActiveJobsSection(pageJobs) }
-                                    }
-                                    itemsIndexed(pageReels, key = { _, item -> item.id }) { index, reel ->
-                                        Column(
-                                            modifier = Modifier
-                                                .animateItemPlacement(spring(stiffness = Spring.StiffnessMediumLow))
-                                                .reelDragSource(
-                                                    reel = reel,
-                                                    isDragging = draggingReel?.shortcode == reel.shortcode,
-                                                    dragScale = 1f,
-                                                    onStartDrag = ::startReelDrag,
-                                                    onMoveDrag = ::moveReelDrag,
-                                                    onEndDrag = ::endReelDrag,
-                                                    onCancelDrag = ::cancelReelDrag
-                                                )
-                                        ) {
-                                            ReelCompactRow(
-                                                reel = reel,
-                                                clickEnabled = draggingReel == null,
-                                                onClick = { onNavigateToDetail(reel.shortcode) }
-                                            )
-                                            if (index < pageReels.lastIndex) {
-                                                HorizontalDivider(
-                                                    color = colors.borderSubtle,
-                                                    thickness = 1.dp
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Material 3 Pull-to-Refresh Indicator (clipped below header dock and hidden when idle)
-        val showPullIndicator = pullRefreshState.isRefreshing || pullRefreshState.verticalOffset > 2f
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .padding(top = listTopPadding - 16.dp)
-                .height(96.dp)
-                .clipToBounds(),
-            contentAlignment = Alignment.TopCenter
-        ) {
-            if (showPullIndicator) {
-                PullToRefreshContainer(
-                    state = pullRefreshState,
-                    containerColor = colors.surfaceElevated,
-                    contentColor = colors.inkPrimary
-                )
-            }
-        }
-
-        // 2. Smooth Top Chrome Backdrop Scrim (protects status bar & smoothly fades scrolled content behind chrome)
-        val dockRevealFraction = (1f + dockOffsetPx / collapseHeightPx).coerceIn(0f, 1f)
-        TopStatusBarScrim(
-            statusBarTop = statusBarTop,
-            fadeHeight = 52.dp + (36.dp * dockRevealFraction)
-        )
-
-        // 3. Pinned Floating Header Capsule + Smoothly Tucking Split Filter Dock
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-        ) {
-            // Split Floating Filter Dock (tucks cleanly behind header capsule while fading alpha on scroll)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 72.dp)
-                    .offset { IntOffset(0, dockOffsetPx.roundToInt()) }
-                    .graphicsLayer { alpha = dockRevealFraction }
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                LazyRow(
-                    state = chipListState,
-                    userScrollEnabled = draggingCategoryId == null,
-                    modifier = Modifier
-                        .weight(1f)
-                        .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                        .drawWithContent {
-                            drawContent()
-                            drawRect(
-                                brush = Brush.horizontalGradient(
-                                    0.86f to Color.Black,
-                                    1.0f to Color.Transparent
-                                ),
-                                blendMode = BlendMode.DstIn
-                            )
-                        },
-                    contentPadding = PaddingValues(end = 18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+        Scaffold(
+            containerColor = colors.bgCanvas,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                // Pinned solid top bar (zero text slicing underneath)
+                Surface(
+                    color = colors.bgCanvas,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    item(key = "cat_all") {
-                        CrystalCategoryChip(
-                            text = "All",
-                            selected = selectedCategory == "All",
-                            onClick = {
-                                if (dockRevealFraction > 0.25f && draggingCategoryId == null) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    viewModel.selectCategory("All")
-                                }
-                            }
-                        )
-                    }
-                    items(orderedCategories, key = { it.id }) { cat ->
-                        val isDraggingCat = draggingCategoryId == cat.id
-                        var chipCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                        val chipScale by animateFloatAsState(
-                            targetValue = if (isDraggingCat) 1.08f else 1f,
-                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                            label = "cat_reorder_scale"
-                        )
-                        DisposableEffect(cat.id) {
-                            onDispose { catChipBounds.remove(cat.id) }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .animateItemPlacement(spring(stiffness = Spring.StiffnessMediumLow))
-                                .graphicsLayer {
-                                    scaleX = chipScale
-                                    scaleY = chipScale
-                                    alpha = if (isDraggingCat) 0.92f else 1f
-                                }
-                                .onGloballyPositioned { coords ->
-                                    chipCoords = coords
-                                    catChipBounds[cat.id] = coords.boundsInRoot()
-                                }
-                                .pointerInput(cat.id) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = { localOffset ->
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            draggingCategoryId = cat.id
-                                            dragCatFingerX = chipCoords?.localToRoot(localOffset)?.x ?: 0f
-                                        },
-                                        onDrag = { change, dragAmount ->
-                                            change.consume()
-                                            dragCatFingerX += dragAmount.x
-                                            val currentIdx = orderedCategories.indexOfFirst { it.id == cat.id }
-                                            if (currentIdx >= 0) {
-                                                val targetEntry = catChipBounds.entries.firstOrNull { (otherId, rect) ->
-                                                    otherId != cat.id && dragCatFingerX in rect.left..rect.right
-                                                }
-                                                if (targetEntry != null) {
-                                                    val targetIdx = orderedCategories.indexOfFirst { it.id == targetEntry.key }
-                                                    if (targetIdx >= 0 && targetIdx != currentIdx) {
-                                                        val mutable = orderedCategories.toMutableList()
-                                                        val moved = mutable.removeAt(currentIdx)
-                                                        mutable.add(targetIdx, moved)
-                                                        orderedCategories = mutable
-                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                    }
-                                                }
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            draggingCategoryId = null
-                                            viewModel.reorderCategories(orderedCategories.map { it.id })
-                                        },
-                                        onDragCancel = {
-                                            draggingCategoryId = null
-                                            orderedCategories = categories
-                                        }
-                                    )
-                                }
-                        ) {
-                            CrystalCategoryChip(
-                                text = cat.name,
-                                selected = selectedCategory == cat.name,
-                                onClick = {
-                                    if (dockRevealFraction > 0.25f && draggingCategoryId == null) {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        viewModel.selectCategory(cat.name)
-                                    }
-                                }
-                            )
-                        }
-                    }
-                    item(key = "cat_add_topic") {
-                        val addTopicShape = RoundedCornerShape(18.dp)
-                        Box(
-                            modifier = Modifier
-                                .height(36.dp)
-                                .savyorLiquidCrystal(tier = CrystalTier.PILL, shape = addTopicShape)
-                                .clickable(enabled = dockRevealFraction > 0.25f && draggingCategoryId == null) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    showAddTopicDialog = true
-                                }
-                                .padding(horizontal = 10.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "Add Topic",
-                                    tint = colors.inkPrimary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(3.dp))
-                                Text(
-                                    text = "Topic",
-                                    fontFamily = SavyorSansFamily,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.inkPrimary
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // Always-Visible Pinned Filter Crystal Pill
-                val filterShape = RoundedCornerShape(18.dp)
-                Box(
-                    modifier = Modifier
-                        .height(36.dp)
-                        .savyorLiquidCrystal(
-                            tier = CrystalTier.PILL,
-                            shape = filterShape,
-                            activeRim = activeFilterCount > 0
-                        )
-                        .clickable(enabled = dockRevealFraction > 0.25f) {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            showFilterSheet = true
-                        }
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Rounded.Tune,
-                            contentDescription = "Filter & Sort",
-                            tint = colors.inkPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Filter",
-                            fontFamily = SavyorSansFamily,
-                            fontSize = 12.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.inkPrimary
-                        )
-                        if (activeFilterCount > 0) {
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Box(
-                                modifier = Modifier
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(colors.ctaBg),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "$activeFilterCount",
-                                    fontFamily = SavyorMonoFamily,
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.ctaFg
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Floating Header Capsule (pinned cleanly below status bar, drawn above tucking dock)
-            val capsuleShape = RoundedCornerShape(29.dp)
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 12.dp, end = 12.dp, top = 6.dp)
-                    .height(58.dp)
-                    .savyorLiquidCrystal(tier = CrystalTier.CHROME, shape = capsuleShape)
-                    .padding(horizontal = 12.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                AnimatedContent(
-                    targetState = isSearchExpanded,
-                    transitionSpec = {
-                        (fadeIn(tween(220)) + scaleIn(initialScale = 0.96f, animationSpec = tween(220))) togetherWith
-                            (fadeOut(tween(150)) + scaleOut(targetScale = 0.96f, animationSpec = tween(150)))
-                    },
-                    label = "header_search_morph"
-                ) { searching ->
-                    if (searching) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            CrystalIconWell(
-                                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = "Close Search",
-                                size = 36.dp,
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    isSearchExpanded = false
-                                    viewModel.setSearchQuery("")
-                                }
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterStart
-                            ) {
-                                if (searchQuery.isEmpty()) {
-                                    Text(
-                                        text = "Search reels, notes, creators...",
-                                        fontFamily = SavyorSansFamily,
-                                        fontSize = 14.sp,
-                                        color = colors.inkMuted
-                                    )
-                                }
-                                BasicTextField(
-                                    value = searchQuery,
-                                    onValueChange = { viewModel.setSearchQuery(it) },
-                                    singleLine = true,
-                                    textStyle = TextStyle(
-                                        fontFamily = SavyorSansFamily,
-                                        fontSize = 14.5.sp,
-                                        color = colors.inkPrimary
-                                    ),
-                                    cursorBrush = SolidColor(colors.inkPrimary),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .focusRequester(searchFocusRequester)
-                                )
-                            }
-                            if (searchQuery.isNotEmpty()) {
-                                CrystalIconWell(
-                                    icon = Icons.Default.Clear,
-                                    contentDescription = "Clear Search",
-                                    size = 34.dp,
-                                    onClick = { viewModel.setSearchQuery("") }
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(54.dp)
+                                .padding(start = 18.dp, end = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            // Left Cluster: Mini Liquid Obsidian Emblem + Savyor + Count Pill
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(start = 2.dp)
-                            ) {
-                                SavyorMiniEmblem(size = 32.dp)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Savyor",
-                                    style = MaterialTheme.typography.headlineSmall,
-                                    color = colors.inkPrimary
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = colors.surfaceRecessed,
-                                    border = BorderStroke(1.dp, colors.borderSubtle)
-                                ) {
-                                    Text(
-                                        text = "${reels.size}",
-                                        fontFamily = SavyorMonoFamily,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.inkMuted,
-                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
+                            Text(
+                                text = "Savyor",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.inkPrimary
+                            )
 
-                            // Right Cluster: 3 Tactile Crystal Icon Wells
                             Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                CrystalIconWell(
-                                    icon = Icons.Rounded.Search,
-                                    contentDescription = "Search",
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        isSearchExpanded = true
-                                    }
-                                )
                                 val viewIcon = when (viewMode) {
                                     ViewMode.GRID -> Icons.Rounded.GridView
                                     ViewMode.LIST -> Icons.Rounded.ViewAgenda
                                     ViewMode.COMPACT -> Icons.Rounded.ViewHeadline
                                 }
-                                CrystalIconWell(
-                                    icon = viewIcon,
-                                    contentDescription = "Cycle View",
-                                    animateIcon = true,
+                                IconButton(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         viewModel.toggleViewMode()
                                     }
-                                )
-                                CrystalIconWell(
-                                    icon = Icons.Rounded.Settings,
-                                    contentDescription = "Settings",
+                                ) {
+                                    Icon(
+                                        imageVector = viewIcon,
+                                        contentDescription = "Cycle View",
+                                        tint = colors.inkPrimary,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                                IconButton(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         onNavigateToSettings()
                                     }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Settings,
+                                        contentDescription = "Settings",
+                                        tint = colors.inkPrimary,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Borderless Category Tab Strip (All, Topics..., +)
+                        LazyRow(
+                            state = chipListState,
+                            userScrollEnabled = draggingCategoryId == null,
+                            contentPadding = PaddingValues(horizontal = 18.dp),
+                            horizontalArrangement = Arrangement.spacedBy(20.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp, bottom = 8.dp)
+                        ) {
+                            item(key = "cat_all") {
+                                CategoryTextTab(
+                                    text = "All",
+                                    selected = selectedCategory == "All",
+                                    onClick = {
+                                        if (draggingCategoryId == null) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.selectCategory("All")
+                                        }
+                                    }
                                 )
+                            }
+                            items(orderedCategories, key = { it.id }) { cat ->
+                                val isDraggingCat = draggingCategoryId == cat.id
+                                var chipCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+                                val chipScale by animateFloatAsState(
+                                    targetValue = if (isDraggingCat) 1.06f else 1f,
+                                    animationSpec = spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    ),
+                                    label = "cat_reorder_scale"
+                                )
+                                DisposableEffect(cat.id) {
+                                    onDispose { catChipBounds.remove(cat.id) }
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .animateItemPlacement(
+                                            spring(
+                                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                                stiffness = Spring.StiffnessMediumLow
+                                            )
+                                        )
+                                        .graphicsLayer {
+                                            scaleX = chipScale
+                                            scaleY = chipScale
+                                            alpha = if (isDraggingCat) 0.85f else 1f
+                                        }
+                                        .onGloballyPositioned { coords ->
+                                            chipCoords = coords
+                                            catChipBounds[cat.id] = coords.boundsInRoot()
+                                        }
+                                        .pointerInput(cat.id) {
+                                            detectDragGesturesAfterLongPress(
+                                                onDragStart = { localOffset ->
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    draggingCategoryId = cat.id
+                                                    dragCatFingerX = chipCoords?.localToRoot(localOffset)?.x ?: 0f
+                                                },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    dragCatFingerX += dragAmount.x
+                                                    val currentIdx = orderedCategories.indexOfFirst { it.id == cat.id }
+                                                    if (currentIdx >= 0) {
+                                                        val targetEntry = catChipBounds.entries.firstOrNull { (otherId, rect) ->
+                                                            otherId != cat.id && dragCatFingerX in rect.left..rect.right
+                                                        }
+                                                        if (targetEntry != null) {
+                                                            val targetIdx = orderedCategories.indexOfFirst { it.id == targetEntry.key }
+                                                            if (targetIdx >= 0 && targetIdx != currentIdx) {
+                                                                val mutable = orderedCategories.toMutableList()
+                                                                val moved = mutable.removeAt(currentIdx)
+                                                                mutable.add(targetIdx, moved)
+                                                                orderedCategories = mutable
+                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            }
+                                                        }
+                                                    }
+                                                },
+                                                onDragEnd = {
+                                                    draggingCategoryId = null
+                                                    viewModel.reorderCategories(orderedCategories.map { it.id })
+                                                },
+                                                onDragCancel = {
+                                                    draggingCategoryId = null
+                                                    orderedCategories = categories
+                                                }
+                                            )
+                                        }
+                                ) {
+                                    CategoryTextTab(
+                                        text = cat.name,
+                                        selected = selectedCategory == cat.name,
+                                        onClick = {
+                                            if (draggingCategoryId == null) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.selectCategory(cat.name)
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                            item(key = "cat_add_topic") {
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showAddTopicDialog = true
+                                    },
+                                    modifier = Modifier.size(28.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Add Topic",
+                                        tint = colors.inkMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
-        }
+        ) { innerPadding ->
+            val hasActiveFilters = searchQuery.isNotBlank() || starredOnly || selectedCategory != "All" ||
+                selectedStatus != "All" || dateFilter !is DateFilter.AnyTime
 
-        // 4. Tactile + Save Reel Pill FAB (Auto-Hides when Filter Sheet opens)
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 16.dp)
-        ) {
-            AnimatedVisibility(
-                visible = !showFilterSheet,
-                enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.88f, animationSpec = tween(180)),
-                exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.88f, animationSpec = tween(120))
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = innerPadding.calculateTopPadding())
+                    .nestedScroll(pullRefreshState.nestedScrollConnection)
             ) {
-                SavyorPrimaryPillFab(
-                    text = "Save Reel",
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        showAddDialog = true
+                Column(modifier = Modifier.fillMaxSize()) {
+                    if (bulkImportStatus.isRunning || bulkImportStatus.isPausedOnRateLimit) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(colors.surfaceCard)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = bulkImportStatus.statusMessage,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (bulkImportStatus.isPausedOnRateLimit) colors.errorFg else colors.inkSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (bulkImportStatus.isPausedOnRateLimit && bulkImportStatus.remainingUrls.isNotEmpty()) {
+                                TextButton(onClick = { viewModel.startBulkImport(bulkImportStatus.remainingUrls) }) {
+                                    Text("Resume", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                                }
+                            }
+                        }
                     }
-                )
+
+                    HorizontalPager(
+                        state = pagerState,
+                        userScrollEnabled = draggingReel == null && draggingCategoryId == null,
+                        beyondBoundsPageCount = 1,
+                        modifier = Modifier.weight(1f).fillMaxWidth()
+                    ) { pageIndex ->
+                        val pageCategory = categoryPages.getOrNull(pageIndex) ?: "All"
+                        val pageReels = remember(baseFilteredReels, pageCategory) {
+                            if (pageCategory == "All") baseFilteredReels
+                            else baseFilteredReels.filter { it.category == pageCategory }
+                        }
+
+                        Crossfade(
+                            targetState = pageReels.isEmpty(),
+                            animationSpec = tween(180),
+                            label = "page_empty_crossfade"
+                        ) { isEmptyPage ->
+                            if (isEmptyPage) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(bottom = listBottomPadding)
+                                ) {
+                                    if (hasActiveFilters) {
+                                        EmptySearchView(
+                                            query = searchQuery,
+                                            onClearSearch = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.clearAllFilters()
+                                            }
+                                        )
+                                    } else {
+                                        EmptyLibraryView(onAddClick = { showAddSheet = true })
+                                    }
+                                }
+                            } else {
+                                AnimatedContent(
+                                    targetState = viewMode,
+                                    transitionSpec = {
+                                        fadeIn(tween(200)) togetherWith fadeOut(tween(160))
+                                    },
+                                    label = "view_mode_transition"
+                                ) { mode ->
+                                    when (mode) {
+                                        ViewMode.GRID -> {
+                                            LazyVerticalGrid(
+                                                columns = GridCells.Fixed(2),
+                                                userScrollEnabled = draggingReel == null && draggingCategoryId == null,
+                                                contentPadding = PaddingValues(
+                                                    top = 8.dp,
+                                                    bottom = listBottomPadding,
+                                                    start = 14.dp,
+                                                    end = 14.dp
+                                                ),
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                                                modifier = Modifier.fillMaxSize()
+                                            ) {
+                                                items(pageReels, key = { it.id }) { reel ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .animateItemPlacement(
+                                                                spring(
+                                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                                    stiffness = Spring.StiffnessMediumLow
+                                                                )
+                                                            )
+                                                            .reelDragSource(
+                                                                reel = reel,
+                                                                isDragging = draggingReel?.shortcode == reel.shortcode,
+                                                                dragScale = 0.94f,
+                                                                onStartDrag = ::startReelDrag,
+                                                                onMoveDrag = ::moveReelDrag,
+                                                                onEndDrag = ::endReelDrag,
+                                                                onCancelDrag = ::cancelReelDrag
+                                                            )
+                                                    ) {
+                                                        ReelGridCard(
+                                                            reel = reel,
+                                                            clickEnabled = draggingReel == null,
+                                                            onClick = { onNavigateToDetail(reel.shortcode) },
+                                                            onRetry = { viewModel.retryReel(reel.cleanUrl) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        ViewMode.LIST -> {
+                                            LazyColumn(
+                                                userScrollEnabled = draggingReel == null && draggingCategoryId == null,
+                                                contentPadding = PaddingValues(
+                                                    top = 8.dp,
+                                                    bottom = listBottomPadding,
+                                                    start = 14.dp,
+                                                    end = 14.dp
+                                                ),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                                modifier = Modifier.fillMaxSize()
+                                            ) {
+                                                items(pageReels, key = { it.id }) { reel ->
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .animateItemPlacement(
+                                                                spring(
+                                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                                    stiffness = Spring.StiffnessMediumLow
+                                                                )
+                                                            )
+                                                            .reelDragSource(
+                                                                reel = reel,
+                                                                isDragging = draggingReel?.shortcode == reel.shortcode,
+                                                                dragScale = 0.96f,
+                                                                onStartDrag = ::startReelDrag,
+                                                                onMoveDrag = ::moveReelDrag,
+                                                                onEndDrag = ::endReelDrag,
+                                                                onCancelDrag = ::cancelReelDrag
+                                                            )
+                                                    ) {
+                                                        ReelListRow(
+                                                            reel = reel,
+                                                            clickEnabled = draggingReel == null,
+                                                            onClick = { onNavigateToDetail(reel.shortcode) },
+                                                            onRetry = { viewModel.retryReel(reel.cleanUrl) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        ViewMode.COMPACT -> {
+                                            LazyColumn(
+                                                userScrollEnabled = draggingReel == null && draggingCategoryId == null,
+                                                contentPadding = PaddingValues(
+                                                    top = 8.dp,
+                                                    bottom = listBottomPadding,
+                                                    start = 16.dp,
+                                                    end = 16.dp
+                                                ),
+                                                modifier = Modifier.fillMaxSize()
+                                            ) {
+                                                itemsIndexed(pageReels, key = { _, item -> item.id }) { index, reel ->
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .animateItemPlacement(
+                                                                spring(
+                                                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                                                    stiffness = Spring.StiffnessMediumLow
+                                                                )
+                                                            )
+                                                            .reelDragSource(
+                                                                reel = reel,
+                                                                isDragging = draggingReel?.shortcode == reel.shortcode,
+                                                                dragScale = 0.98f,
+                                                                onStartDrag = ::startReelDrag,
+                                                                onMoveDrag = ::moveReelDrag,
+                                                                onEndDrag = ::endReelDrag,
+                                                                onCancelDrag = ::cancelReelDrag
+                                                            )
+                                                    ) {
+                                                        ReelCompactRow(
+                                                            reel = reel,
+                                                            clickEnabled = draggingReel == null,
+                                                            onClick = { onNavigateToDetail(reel.shortcode) }
+                                                        )
+                                                        if (index < pageReels.lastIndex) {
+                                                            HorizontalDivider(
+                                                                color = colors.hairlineSubtle,
+                                                                thickness = 0.5.dp
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pull-to-Refresh Indicator
+                val showPullIndicator = pullRefreshState.isRefreshing || pullRefreshState.verticalOffset > 2f
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(84.dp)
+                        .clipToBounds(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    if (showPullIndicator) {
+                        PullToRefreshContainer(
+                            state = pullRefreshState,
+                            containerColor = colors.surfaceElevated,
+                            contentColor = colors.inkPrimary
+                        )
+                    }
+                }
             }
         }
 
-        // 5. Snackbar Host
-        SnackbarHost(
-            hostState = snackbarHostState,
+        // Compact Centered Unified Bottom Pill: [ Filter | Search or @user | (+) ]
+        val pillWidthFraction by animateFloatAsState(
+            targetValue = if (isSearchActive) 0.90f else 0.62f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "bottom_pill_width"
+        )
+
+        AnimatedVisibility(
+            visible = draggingReel == null && !showFilterSheet,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+            exit = fadeOut(tween(120)) + slideOutVertically(tween(140)) { it / 2 },
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 80.dp)
-        )
-
-        // 6. Drag-and-Drop Category Dock Overlay & Floating Drag Ghost
-        AnimatedVisibility(
-            visible = draggingReel != null,
-            enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { -it / 4 },
-            exit = fadeOut(tween(120)),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
+                .imePadding()
+                .padding(bottom = 16.dp)
         ) {
-            val trayShape = RoundedCornerShape(22.dp)
-            Column(
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = colors.pillFill,
+                tonalElevation = 0.dp,
+                shadowElevation = if (colors.isDark) 6.dp else 4.dp,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, top = 6.dp)
-                    .savyorLiquidCrystal(tier = CrystalTier.CHROME, shape = trayShape)
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .fillMaxWidth(pillWidthFraction)
+                    .height(50.dp)
             ) {
-                Text(
-                    text = hoveredCategory?.let { "Drop to move into $it" } ?: "Drag onto a category to move",
-                    fontFamily = SavyorSansFamily,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (hoveredCategory != null) colors.unreadFg else colors.inkPrimary
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Filter button
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showFilterSheet = true
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Filter & Sort",
+                            tint = if (activeFilterCount > 0) colors.inkPrimary else colors.inkSecondary,
+                            modifier = Modifier.size(19.dp)
+                        )
+                        if (activeFilterCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(6.dp)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.unreadFg)
+                            )
+                        }
+                    }
+
+                    // Search or @user input
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = "Search",
+                            tint = colors.inkMuted,
+                            modifier = Modifier.size(17.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search or @user",
+                                    fontFamily = SavyorSansFamily,
+                                    fontSize = 13.5.sp,
+                                    color = colors.inkMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = { viewModel.setSearchQuery(it) },
+                                singleLine = true,
+                                textStyle = TextStyle(
+                                    fontFamily = SavyorSansFamily,
+                                    fontSize = 13.5.sp,
+                                    color = colors.inkPrimary
+                                ),
+                                cursorBrush = SolidColor(colors.inkPrimary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(searchFocusRequester)
+                                    .onFocusChanged { isSearchFocused = it.isFocused }
+                                    .semantics { contentDescription = "Search or @user" }
+                            )
+                        }
+                        if (searchQuery.isNotEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .clip(CircleShape)
+                                    .clickable { viewModel.setSearchQuery("") },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Clear,
+                                    contentDescription = "Clear Search",
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    // (+) Add Reel / Bulk Import button
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(colors.ctaBg)
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showAddSheet = true
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add Reel",
+                            tint = colors.ctaFg,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6-second Soft-Delete Undo Banner
+        AnimatedVisibility(
+            visible = pendingDeleteBanner != null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+            exit = fadeOut(tween(160)) + slideOutVertically(tween(160)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 78.dp)
+        ) {
+            pendingDeleteBanner?.let { banner ->
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.surfaceElevated,
+                    shadowElevation = 6.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    categories.forEach { cat ->
-                        val isHovered = hoveredCategory == cat.name
-                        val isCurrent = draggingReel?.category == cat.name
-                        val chipScale by animateFloatAsState(
-                            targetValue = if (isHovered) 1.07f else 1f,
-                            animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                            label = "drop_chip_scale"
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Your reel has been unsaved · ${banner.secondsRemaining}s",
+                            fontFamily = SavyorSansFamily,
+                            fontSize = 13.5.sp,
+                            color = colors.inkPrimary,
+                            modifier = Modifier.weight(1f)
                         )
-                        DisposableEffect(cat.name) {
-                            onDispose { dropTargetBounds.remove(cat.name) }
-                        }
-                        Box(
-                            modifier = Modifier
-                                .graphicsLayer {
-                                    scaleX = chipScale
-                                    scaleY = chipScale
-                                }
-                                .onGloballyPositioned { coords ->
-                                    dropTargetBounds[cat.name] = coords.boundsInRoot()
-                                }
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(17.dp))
-                                .then(
-                                    if (isHovered) {
-                                        Modifier.background(colors.ctaBg, RoundedCornerShape(17.dp))
-                                    } else {
-                                        Modifier.savyorLiquidCrystal(
-                                            tier = CrystalTier.PILL,
-                                            shape = RoundedCornerShape(17.dp),
-                                            activeRim = isCurrent
-                                        )
-                                    }
-                                )
-                                .padding(horizontal = 12.dp),
-                            contentAlignment = Alignment.Center
+                        TextButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.undoSoftDelete()
+                            }
                         ) {
                             Text(
-                                text = cat.name,
+                                text = "Undo",
                                 fontFamily = SavyorSansFamily,
-                                fontSize = 12.sp,
-                                fontWeight = if (isHovered || isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (isHovered) colors.ctaFg else colors.inkPrimary
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.5.sp,
+                                color = colors.unreadFg
                             )
                         }
                     }
@@ -956,101 +914,179 @@ fun LibraryScreen(
             }
         }
 
+        // Standard Snackbar Host
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 76.dp)
+        )
+
+        // Side Rotating Category Slider + Bottom Muted-Red Trash Drop Target (while dragging a Reel)
+        SideRotatingCategorySlider(
+            visible = draggingReel != null,
+            categories = orderedCategories,
+            currentCategory = draggingReel?.category.orEmpty(),
+            fingerYInRoot = dragFingerInRoot.y,
+            hoveredKey = hoveredTargetKey,
+            onRegisterBounds = { key, rect -> dropTargetBounds[key] = rect },
+            onUnregisterBounds = { key -> dropTargetBounds.remove(key) },
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 12.dp)
+        )
+
+        AnimatedVisibility(
+            visible = draggingReel != null,
+            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.85f, animationSpec = spring(stiffness = Spring.StiffnessMediumLow)),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.85f),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 22.dp)
+        ) {
+            val isTrashHovered = hoveredTargetKey == DROP_TARGET_TRASH
+            val trashScale by animateFloatAsState(
+                targetValue = if (isTrashHovered) 1.12f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMedium
+                ),
+                label = "trash_scale"
+            )
+            DisposableEffect(Unit) {
+                onDispose { dropTargetBounds.remove(DROP_TARGET_TRASH) }
+            }
+            val mutedRedBg = if (colors.isDark) {
+                if (isTrashHovered) Color(0xFF5A2327) else Color(0xFF331B1E)
+            } else {
+                if (isTrashHovered) Color(0xFFF3C6C6) else Color(0xFFF6E3E3)
+            }
+            Surface(
+                shape = RoundedCornerShape(26.dp),
+                color = mutedRedBg,
+                modifier = Modifier
+                    .graphicsLayer {
+                        scaleX = trashScale
+                        scaleY = trashScale
+                    }
+                    .onGloballyPositioned { coords ->
+                        dropTargetBounds[DROP_TARGET_TRASH] = coords.boundsInRoot()
+                    }
+                    .height(48.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(horizontal = 20.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Delete,
+                        contentDescription = "Trash",
+                        tint = colors.errorFg,
+                        modifier = Modifier.size(19.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isTrashHovered) "Release to unsave" else "Trash",
+                        fontFamily = SavyorSansFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.5.sp,
+                        color = colors.errorFg
+                    )
+                }
+            }
+        }
+
+        // Smooth Damped-Spring Floating Drag Ghost
         draggingReel?.let { dragged ->
             val rootOffset = rootCoords?.positionInRoot() ?: Offset.Zero
-            val localFinger = dragFingerInRoot - rootOffset
-            val ghostWidthPx = with(density) { 196.dp.toPx() }
-            val ghostHeightPx = with(density) { 54.dp.toPx() }
+            val localFinger = smoothGhostFinger - rootOffset
+            val ghostWidthPx = with(density) { 184.dp.toPx() }
+            val ghostHeightPx = with(density) { 52.dp.toPx() }
             val ghostX = (localFinger.x - ghostWidthPx / 2f).roundToInt()
-            val ghostY = (localFinger.y - ghostHeightPx - with(density) { 28.dp.toPx() }).roundToInt()
-            val ghostShape = RoundedCornerShape(14.dp)
+            val ghostY = (localFinger.y - ghostHeightPx - with(density) { 26.dp.toPx() }).roundToInt()
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = colors.surfaceElevated,
+                shadowElevation = 10.dp,
                 modifier = Modifier
                     .offset { IntOffset(ghostX, ghostY) }
-                    .width(196.dp)
-                    .savyorLiquidCrystal(tier = CrystalTier.CHROME, shape = ghostShape)
-                    .padding(8.dp)
+                    .width(184.dp)
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(36.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.surfaceRecessed),
-                    contentAlignment = Alignment.Center
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(8.dp)
                 ) {
-                    if (!dragged.thumbnailPath.isNullOrBlank() && File(dragged.thumbnailPath).exists()) {
-                        AsyncImage(
-                            model = ImageRequest.Builder(LocalContext.current)
-                                .data(File(dragged.thumbnailPath))
-                                .size(120, 120)
-                                .build(),
-                            contentDescription = null,
-                            modifier = Modifier.fillMaxSize(),
-                            contentScale = ContentScale.Crop
-                        )
-                    } else {
-                        Icon(
-                            imageVector = Icons.Default.PlayCircleOutline,
-                            contentDescription = null,
-                            tint = colors.inkMuted,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.surfaceRecessed),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (!dragged.thumbnailPath.isNullOrBlank() && File(dragged.thumbnailPath).exists()) {
+                            AsyncImage(
+                                model = ImageRequest.Builder(LocalContext.current)
+                                    .data(File(dragged.thumbnailPath))
+                                    .size(120, 120)
+                                    .build(),
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Crop
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.PlayCircleOutline,
+                                contentDescription = null,
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = sanitizeDisplayTitle(dragged, isProcessing = false, isFailed = false),
+                        fontFamily = SavyorSansFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.inkPrimary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
                 }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = sanitizeDisplayTitle(dragged, isProcessing = false, isFailed = false),
-                    fontFamily = SavyorSansFamily,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.inkPrimary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
             }
         }
     }
 
-    // Thumb-Zone Liquid Crystal Filter & Sort Sheet
+    // Filter & Sort Matte Sheet
     if (showFilterSheet) {
-        val sheetShape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ModalBottomSheet(
             onDismissRequest = { showFilterSheet = false },
-            shape = sheetShape,
-            containerColor = Color.Transparent,
-            scrimColor = Color.Black.copy(alpha = 0.52f),
-            dragHandle = null
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            containerColor = colors.surfaceElevated,
+            scrimColor = Color.Black.copy(alpha = 0.45f),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 10.dp, bottom = 6.dp)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(colors.inkMuted.copy(alpha = 0.35f))
+                )
+            }
         ) {
-            ApplySheetWindowBlur()
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .savyorLiquidCrystal(tier = CrystalTier.SHEET, shape = sheetShape)
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 16.dp)
+                    .padding(bottom = 20.dp)
             ) {
-                // Sleek Frosted Capsule Drag Handle
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp, bottom = 12.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(38.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(colors.borderFocus.copy(alpha = 0.55f))
-                    )
-                }
-
-                // Header Row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1067,15 +1103,15 @@ fun LibraryScreen(
                             viewModel.clearAllFilters()
                             viewModel.setSortOrder(SortOrder.NEWEST)
                         }) {
-                            Text("Reset", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold, color = colors.inkSecondary)
+                            Text("Reset", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium, color = colors.inkSecondary)
                         }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = "STATUS",
+                    text = "Status",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted
                 )
@@ -1083,7 +1119,7 @@ fun LibraryScreen(
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(listOf("All", "UNREAD", "REVIEWED", "TRIED", "ARCHIVED")) { st ->
                         val label = if (st == "All") "All" else st.lowercase().replaceFirstChar { it.uppercase() }
-                        CrystalCategoryChip(
+                        MatteFilterChip(
                             text = label,
                             selected = selectedStatus == st,
                             onClick = {
@@ -1094,12 +1130,11 @@ fun LibraryScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = colors.surfaceCard,
-                    border = BorderStroke(1.dp, colors.borderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -1109,7 +1144,7 @@ fun LibraryScreen(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 viewModel.toggleStarredOnly()
                             }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -1122,10 +1157,10 @@ fun LibraryScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = "Starred Only",
+                                text = "Starred only",
                                 fontFamily = SavyorSansFamily,
                                 fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                fontWeight = FontWeight.Medium,
                                 color = colors.inkPrimary
                             )
                         }
@@ -1143,80 +1178,75 @@ fun LibraryScreen(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 Text(
-                    text = "DATE",
+                    text = "Date",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted
                 )
                 Spacer(modifier = Modifier.height(8.dp))
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CrystalCategoryChip(
-                            text = "Any Time",
-                            selected = dateFilter is DateFilter.AnyTime,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.setDateFilter(DateFilter.AnyTime)
-                            }
-                        )
-                        CrystalCategoryChip(
-                            text = "Today",
-                            selected = dateFilter is DateFilter.Today,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.setDateFilter(DateFilter.Today)
-                            }
-                        )
-                        CrystalCategoryChip(
-                            text = "Last 7 Days",
-                            selected = dateFilter is DateFilter.Last7Days,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.setDateFilter(DateFilter.Last7Days)
-                            }
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        CrystalCategoryChip(
-                            text = "Last 30 Days",
-                            selected = dateFilter is DateFilter.Last30Days,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                viewModel.setDateFilter(DateFilter.Last30Days)
-                            }
-                        )
-                        CrystalCategoryChip(
-                            text = if (dateFilter is DateFilter.SingleDay) dateFilter.displayLabel() else "Pick Date",
-                            selected = dateFilter is DateFilter.SingleDay,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showDatePicker = true
-                            }
-                        )
-                        CrystalCategoryChip(
-                            text = if (dateFilter is DateFilter.Range) dateFilter.displayLabel() else "Date Range",
-                            selected = dateFilter is DateFilter.Range,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showDateRangePicker = true
-                            }
-                        )
-                    }
+                val isCustomDate = dateFilter is DateFilter.SingleDay || dateFilter is DateFilter.Range
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    MatteFilterChip(
+                        text = "Any time",
+                        selected = dateFilter is DateFilter.AnyTime,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.setDateFilter(DateFilter.AnyTime)
+                        }
+                    )
+                    MatteFilterChip(
+                        text = "Today",
+                        selected = dateFilter is DateFilter.Today,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.setDateFilter(DateFilter.Today)
+                        }
+                    )
+                    MatteFilterChip(
+                        text = "Past week",
+                        selected = dateFilter is DateFilter.Last7Days,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.setDateFilter(DateFilter.Last7Days)
+                        }
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MatteFilterChip(
+                        text = "Past month",
+                        selected = dateFilter is DateFilter.Last30Days,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.setDateFilter(DateFilter.Last30Days)
+                        }
+                    )
+                    MatteFilterChip(
+                        text = if (isCustomDate) dateFilter.displayLabel() else "Custom",
+                        selected = isCustomDate,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showCustomDatePicker = true
+                        }
+                    )
                 }
 
-                Spacer(modifier = Modifier.height(20.dp))
+                Spacer(modifier = Modifier.height(18.dp))
 
                 Text(
-                    text = "SORT BY",
+                    text = "Sort by",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SortOrder.entries.forEach { order ->
-                        CrystalCategoryChip(
+                        MatteFilterChip(
                             text = order.label,
                             selected = sortOrder == order,
                             onClick = {
@@ -1229,28 +1259,85 @@ fun LibraryScreen(
 
                 Spacer(modifier = Modifier.height(20.dp))
 
-                Box(
+                Surface(
+                    onClick = {
+                        showFilterSheet = false
+                        onNavigateToManageCategories()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceCard,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(44.dp)
-                        .savyorLiquidCrystal(tier = CrystalTier.PILL, shape = RoundedCornerShape(12.dp))
-                        .clickable {
-                            showFilterSheet = false
-                            onNavigateToManageCategories()
-                        },
-                    contentAlignment = Alignment.Center
+                        .height(46.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = colors.inkPrimary)
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(17.dp), tint = colors.inkPrimary)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Manage Categories", fontFamily = SavyorSansFamily, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = colors.inkPrimary)
+                        Text(
+                            text = "Manage Categories",
+                            fontFamily = SavyorSansFamily,
+                            fontSize = 13.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.inkPrimary
+                        )
                     }
                 }
             }
         }
     }
 
-    // Add Topic Dialog (opened directly from Home top category rail)
+    // Single Custom Date / Range Picker Dialog
+    if (showCustomDatePicker) {
+        val rangeState = rememberDateRangePickerState(
+            initialSelectedStartDateMillis = when (dateFilter) {
+                is DateFilter.SingleDay -> (dateFilter as DateFilter.SingleDay).epochMillis
+                is DateFilter.Range -> (dateFilter as DateFilter.Range).startMillis
+                else -> null
+            },
+            initialSelectedEndDateMillis = when (dateFilter) {
+                is DateFilter.SingleDay -> (dateFilter as DateFilter.SingleDay).epochMillis
+                is DateFilter.Range -> (dateFilter as DateFilter.Range).endMillis
+                else -> null
+            }
+        )
+        DatePickerDialog(
+            onDismissRequest = { showCustomDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val start = rangeState.selectedStartDateMillis
+                        val end = rangeState.selectedEndDateMillis ?: start
+                        if (start != null && end != null) {
+                            if (start == end) {
+                                viewModel.setDateFilter(DateFilter.SingleDay(start))
+                            } else {
+                                viewModel.setDateFilter(DateFilter.Range(start, end))
+                            }
+                        }
+                        showCustomDatePicker = false
+                    }
+                ) {
+                    Text("Apply", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDatePicker = false }) {
+                    Text("Cancel", fontFamily = SavyorSansFamily)
+                }
+            }
+        ) {
+            DateRangePicker(
+                state = rangeState,
+                modifier = Modifier.height(420.dp)
+            )
+        }
+    }
+
+    // Add Topic Dialog
     if (showAddTopicDialog) {
         var newTopicName by remember { mutableStateOf("") }
         AlertDialog(
@@ -1265,7 +1352,7 @@ fun LibraryScreen(
                     onValueChange = { newTopicName = it },
                     placeholder = { Text("e.g., Motion Design", fontSize = 13.sp) },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             },
@@ -1279,9 +1366,10 @@ fun LibraryScreen(
                             showAddTopicDialog = false
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.ctaBg, contentColor = colors.ctaFg)
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.ctaBg, contentColor = colors.ctaFg),
+                    shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Add", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
+                    Text("Add", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
                 }
             },
             dismissButton = {
@@ -1292,125 +1380,118 @@ fun LibraryScreen(
         )
     }
 
-    // Single Date Picker Dialog
-    if (showDatePicker) {
-        val datePickerState = rememberDatePickerState(
-            initialSelectedDateMillis = (dateFilter as? DateFilter.SingleDay)?.epochMillis
-                ?: System.currentTimeMillis()
-        )
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        datePickerState.selectedDateMillis?.let { millis ->
-                            viewModel.setDateFilter(DateFilter.SingleDay(millis))
-                        }
-                        showDatePicker = false
-                    }
-                ) {
-                    Text("Apply", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) {
-                    Text("Cancel", fontFamily = SavyorSansFamily)
-                }
-            }
-        ) {
-            DatePicker(state = datePickerState)
-        }
-    }
-
-    // Date Range Picker Dialog
-    if (showDateRangePicker) {
-        val rangeState = rememberDateRangePickerState(
-            initialSelectedStartDateMillis = (dateFilter as? DateFilter.Range)?.startMillis,
-            initialSelectedEndDateMillis = (dateFilter as? DateFilter.Range)?.endMillis
-        )
-        DatePickerDialog(
-            onDismissRequest = { showDateRangePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val start = rangeState.selectedStartDateMillis
-                        val end = rangeState.selectedEndDateMillis ?: start
-                        if (start != null && end != null) {
-                            viewModel.setDateFilter(DateFilter.Range(start, end))
-                        }
-                        showDateRangePicker = false
-                    }
-                ) {
-                    Text("Apply", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDateRangePicker = false }) {
-                    Text("Cancel", fontFamily = SavyorSansFamily)
-                }
-            }
-        ) {
-            DateRangePicker(
-                state = rangeState,
-                modifier = Modifier.height(420.dp)
-            )
-        }
-    }
-
-    // Save Reel Dialog
-    if (showAddDialog) {
+    // Add Reel / Bulk Import Sheet
+    if (showAddSheet) {
         var inputUrl by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddDialog = false },
+        ModalBottomSheet(
+            onDismissRequest = { showAddSheet = false },
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             containerColor = colors.surfaceElevated,
-            title = {
+            scrimColor = Color.Black.copy(alpha = 0.45f),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 10.dp, bottom = 6.dp)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(colors.inkMuted.copy(alpha = 0.35f))
+                )
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 20.dp)
+            ) {
                 Text(
-                    "Save Instagram Reel",
+                    text = "Save from Instagram",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.inkPrimary
                 )
-            },
-            text = {
-                Column {
-                    Text(
-                        "Paste a public Instagram reel link to extract self-contained knowledge notes:",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = inputUrl,
-                        onValueChange = { inputUrl = it },
-                        placeholder = { Text("https://www.instagram.com/reel/...", fontSize = 13.sp) },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Paste an Instagram Reel or /p/ post link to extract permanent notes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedTextField(
+                    value = inputUrl,
+                    onValueChange = { inputUrl = it },
+                    placeholder = { Text("https://www.instagram.com/reel/...", fontSize = 13.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(modifier = Modifier.height(12.dp))
                 Button(
                     onClick = {
                         if (inputUrl.isNotBlank()) {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             viewModel.enqueueReel(inputUrl)
-                            showAddDialog = false
+                            showAddSheet = false
                         }
                     },
+                    enabled = inputUrl.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.ctaBg,
                         contentColor = colors.ctaFg
                     ),
-                    shape = RoundedCornerShape(10.dp)
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("Analyze & Save", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
+                    Text("Analyze & Save", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddDialog = false }) {
-                    Text("Cancel", fontFamily = SavyorSansFamily, color = colors.inkSecondary)
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                Surface(
+                    onClick = {
+                        showAddSheet = false
+                        showBulkImportSheet = true
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceCard,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.FileOpen,
+                            contentDescription = null,
+                            tint = colors.inkPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Import from Instagram",
+                            fontFamily = SavyorSansFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.5.sp,
+                            color = colors.inkPrimary
+                        )
+                    }
                 }
             }
+        }
+    }
+
+    if (showBulkImportSheet) {
+        BulkImportSheet(
+            discoveredItems = discoveredImportItems,
+            onPickExportFile = {
+                bulkImportFileLauncher.launch(arrayOf("application/zip", "application/json", "text/html", "*/*"))
+            },
+            onScanPastedUrls = { viewModel.discoverBulkImportFromText(it) },
+            onStartImport = { viewModel.startBulkImport(it) },
+            onClearDiscovered = { viewModel.clearDiscoveredImportItems() },
+            onDismiss = { showBulkImportSheet = false }
         )
     }
 
@@ -1452,7 +1533,7 @@ fun LibraryScreen(
                             progress = { (appUpdateDownloadProgress / 100f).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
                             color = colors.unreadFg,
-                            trackColor = colors.borderSubtle
+                            trackColor = colors.surfaceRecessed
                         )
                         Text(
                             "Downloading update... $appUpdateDownloadProgress%",
@@ -1476,7 +1557,7 @@ fun LibraryScreen(
                     Text(
                         if (isDownloadingAppUpdate) "Downloading..." else "Update Now",
                         fontFamily = SavyorSansFamily,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Medium
                     )
                 }
             },
@@ -1492,188 +1573,168 @@ fun LibraryScreen(
 }
 
 @Composable
-fun CrystalIconWell(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDescription: String,
-    size: androidx.compose.ui.unit.Dp = 38.dp,
-    tint: Color? = null,
-    animateIcon: Boolean = false,
-    onClick: () -> Unit
-) {
-    val colors = LocalSavyorColors.current
-    val resolvedTint = tint ?: colors.inkPrimary
-    Box(
-        modifier = Modifier
-            .size(size)
-            .savyorLiquidCrystal(tier = CrystalTier.PILL, shape = CircleShape)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        if (animateIcon) {
-            AnimatedContent(
-                targetState = icon,
-                transitionSpec = {
-                    (fadeIn(tween(180)) + scaleIn(initialScale = 0.78f, animationSpec = tween(180))) togetherWith
-                        (fadeOut(tween(120)) + scaleOut(targetScale = 0.78f, animationSpec = tween(120)))
-                },
-                label = "icon_well_anim"
-            ) { targetIcon ->
-                Icon(
-                    imageVector = targetIcon,
-                    contentDescription = contentDescription,
-                    tint = resolvedTint,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        } else {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = resolvedTint,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
-}
-
-@Composable
-fun CrystalCategoryChip(
+private fun CategoryTextTab(
     text: String,
     selected: Boolean,
-    dotColor: Color? = null,
     onClick: () -> Unit
 ) {
     val colors = LocalSavyorColors.current
-    val shape = RoundedCornerShape(18.dp)
-
-    if (selected) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp)
+    ) {
+        Text(
+            text = text,
+            fontFamily = SavyorSansFamily,
+            fontSize = 13.5.sp,
+            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            color = if (selected) colors.inkPrimary else colors.inkMuted
+        )
+        Spacer(modifier = Modifier.height(5.dp))
         Box(
             modifier = Modifier
-                .height(36.dp)
-                .clip(shape)
-                .background(colors.ctaBg, shape)
-                .border(
-                    width = 0.75.dp,
-                    brush = Brush.verticalGradient(
-                        listOf(Color.White.copy(alpha = if (colors.isDark) 0.45f else 0.35f), Color.Transparent)
-                    ),
-                    shape = shape
-                )
-                .clickable(onClick = onClick)
-                .padding(horizontal = 13.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (dotColor != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(7.dp)
-                            .clip(CircleShape)
-                            .background(dotColor)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
-                Text(
-                    text = text,
-                    fontFamily = SavyorSansFamily,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.ctaFg
-                )
-            }
-        }
-    } else {
-        Box(
-            modifier = Modifier
-                .height(36.dp)
-                .savyorLiquidCrystal(tier = CrystalTier.PILL, shape = shape)
-                .clickable(onClick = onClick)
-                .padding(horizontal = 13.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (dotColor != null) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (colors.isDark) {
-                            Box(
-                                modifier = Modifier
-                                    .size(11.dp)
-                                    .background(
-                                        brush = Brush.radialGradient(
-                                            listOf(dotColor.copy(alpha = 0.28f), Color.Transparent)
-                                        ),
-                                        shape = CircleShape
-                                    )
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .size(7.dp)
-                                .clip(CircleShape)
-                                .background(dotColor)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(6.dp))
-                }
-                Text(
-                    text = text,
-                    fontFamily = SavyorSansFamily,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.inkSecondary
-                )
-            }
-        }
+                .width(if (selected) 20.dp else 0.dp)
+                .height(1.5.dp)
+                .background(if (selected) colors.inkPrimary else Color.Transparent)
+        )
     }
 }
 
 @Composable
-fun SavyorPrimaryPillFab(
+private fun MatteFilterChip(
     text: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    selected: Boolean,
+    onClick: () -> Unit
 ) {
     val colors = LocalSavyorColors.current
-    val interactionSource = remember { MutableInteractionSource() }
-    val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
-        targetValue = if (isPressed) 0.96f else 1f,
-        animationSpec = spring(stiffness = Spring.StiffnessMedium),
-        label = "fab_scale"
-    )
-    val shape = RoundedCornerShape(28.dp)
-    val rimTop = if (colors.isDark) Color(0xFFFFFFFF) else Color(0x66FFFFFF)
-
     Surface(
         onClick = onClick,
-        interactionSource = interactionSource,
-        shape = shape,
-        color = colors.ctaBg,
-        contentColor = colors.ctaFg,
-        shadowElevation = 8.dp,
-        modifier = modifier
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .border(
-                width = 1.dp,
-                brush = Brush.verticalGradient(listOf(rimTop, colors.borderSubtle)),
-                shape = shape
-            )
+        shape = RoundedCornerShape(18.dp),
+        color = if (selected) colors.ctaBg else colors.surfaceCard,
+        modifier = Modifier.height(34.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)
+        Box(
+            modifier = Modifier.padding(horizontal = 13.dp),
+            contentAlignment = Alignment.Center
         ) {
-            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = text,
                 fontFamily = SavyorSansFamily,
-                fontSize = 13.5.sp,
-                fontWeight = FontWeight.SemiBold
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = if (selected) colors.ctaFg else colors.inkSecondary
             )
+        }
+    }
+}
+
+/**
+ * Curved/vertical rotating category slider anchored on the side edge while dragging a Reel.
+ */
+@Composable
+private fun SideRotatingCategorySlider(
+    visible: Boolean,
+    categories: List<CategoryEntity>,
+    currentCategory: String,
+    fingerYInRoot: Float,
+    hoveredKey: String?,
+    onRegisterBounds: (String, Rect) -> Unit,
+    onUnregisterBounds: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSavyorColors.current
+
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(150)) + slideInHorizontally(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        ) { it },
+        exit = fadeOut(tween(120)) + slideOutHorizontally(tween(140)) { it },
+        modifier = modifier
+    ) {
+        Column(
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(vertical = 8.dp)
+        ) {
+            categories.forEach { cat ->
+                val dropKey = "$DROP_CAT_PREFIX${cat.name}"
+                val isHovered = hoveredKey == dropKey
+                val isCurrent = currentCategory == cat.name
+                var centerY by remember { mutableFloatStateOf(0f) }
+
+                DisposableEffect(dropKey) {
+                    onDispose { onUnregisterBounds(dropKey) }
+                }
+
+                // Smooth arc outward toward center + subtle rotation near the user's thumb
+                val deltaY = abs(fingerYInRoot - centerY)
+                val normalizedProximity = if (fingerYInRoot > 0f && centerY > 0f) {
+                    exp(-(deltaY * deltaY) / (2f * 160f * 160f))
+                } else {
+                    0f
+                }
+                val arcOffsetX by animateFloatAsState(
+                    targetValue = -(normalizedProximity * 26f) - (if (isHovered) 10f else 0f),
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "slider_arc_x"
+                )
+                val pillScale by animateFloatAsState(
+                    targetValue = if (isHovered) 1.12f else 1f + (normalizedProximity * 0.05f),
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "slider_scale"
+                )
+                val tiltDeg = if (centerY > 0f && fingerYInRoot > 0f) {
+                    ((centerY - fingerYInRoot) / 40f).coerceIn(-6f, 6f) * normalizedProximity
+                } else 0f
+
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = when {
+                        isHovered -> colors.ctaBg
+                        isCurrent -> colors.surfaceElevated
+                        else -> colors.pillFill
+                    },
+                    shadowElevation = if (isHovered) 6.dp else 2.dp,
+                    modifier = Modifier
+                        .graphicsLayer {
+                            translationX = arcOffsetX
+                            scaleX = pillScale
+                            scaleY = pillScale
+                            rotationZ = tiltDeg
+                        }
+                        .onGloballyPositioned { coords ->
+                            val bounds = coords.boundsInRoot()
+                            centerY = bounds.center.y
+                            onRegisterBounds(dropKey, bounds)
+                        }
+                        .height(36.dp)
+                ) {
+                    Box(
+                        modifier = Modifier.padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = cat.name,
+                            fontFamily = SavyorSansFamily,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = if (isHovered) colors.ctaFg else colors.inkPrimary
+                        )
+                    }
+                }
+            }
         }
     }
 }
@@ -1712,7 +1773,7 @@ private fun Modifier.reelDragSource(
         }
         .graphicsLayer {
             if (isDragging) {
-                alpha = 0.32f
+                alpha = 0.28f
                 scaleX = dragScale
                 scaleY = dragScale
             }
@@ -1732,141 +1793,83 @@ private fun sanitizeDisplayTitle(
         raw
     } else {
         when {
-            isProcessing -> "Analyzing Reel..."
+            isProcessing -> "Analyzing..."
             isFailed -> "Failed Reel"
             else -> "Saved Reel"
         }
     }
 }
 
-private fun processingStageInfo(reel: ReelEntity): Pair<Float, String> {
+private fun processingProgressFraction(reel: ReelEntity): Float {
     val fallback = when (reel.processingState.uppercase()) {
-        "QUEUED" -> 0.05f to "Queued..."
-        "DOWNLOADING" -> 0.25f to "Downloading..."
-        "UPLOADING" -> 0.55f to "Uploading..."
-        "ANALYZING" -> 0.78f to "Extracting notes..."
-        "FRAMES" -> 0.94f to "Capturing frames..."
-        else -> 0.15f to "Analyzing..."
+        "QUEUED" -> 0.05f
+        "DOWNLOADING" -> 0.25f
+        "UPLOADING" -> 0.55f
+        "ANALYZING" -> 0.78f
+        "FRAMES" -> 0.94f
+        else -> 0.15f
     }
-    val progress = if (reel.processingProgress > 0) {
+    return if (reel.processingProgress > 0) {
         (reel.processingProgress / 100f).coerceIn(0.02f, 1f)
     } else {
-        fallback.first
+        fallback
     }
-    val label = reel.processingDetail?.takeIf { it.isNotBlank() } ?: fallback.second
-    return progress to label
 }
 
 @Composable
-private fun SavyorLinearProgressBar(
+private fun CircularProgressPercentRing(
     progress: Float,
-    modifier: Modifier = Modifier
+    sizeDp: androidx.compose.ui.unit.Dp = 56.dp,
+    strokeDp: androidx.compose.ui.unit.Dp = 3.dp,
+    showText: Boolean = true
 ) {
     val colors = LocalSavyorColors.current
     val animatedProgress by animateFloatAsState(
         targetValue = progress.coerceIn(0f, 1f),
-        animationSpec = tween(durationMillis = 300, easing = LinearOutSlowInEasing),
-        label = "reel_stage_progress"
+        animationSpec = tween(durationMillis = 320, easing = LinearOutSlowInEasing),
+        label = "circular_progress"
     )
+    val pct = (animatedProgress * 100f).roundToInt().coerceIn(0, 100)
+
     Box(
-        modifier = modifier
-            .height(4.dp)
-            .clip(RoundedCornerShape(2.dp))
-            .background(colors.borderSubtle)
+        modifier = Modifier.size(sizeDp),
+        contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .fillMaxWidth(animatedProgress)
-                .clip(RoundedCornerShape(2.dp))
-                .background(colors.unreadFg)
-        )
-    }
-}
-
-@Composable
-fun ActiveJobsSection(jobs: List<ReelEntity>) {
-    val colors = LocalSavyorColors.current
-    val infiniteTransition = rememberInfiniteTransition(label = "processing_breathe")
-    val pulseAlpha by infiniteTransition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(850, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulse_alpha"
-    )
-
-    val shape = RoundedCornerShape(14.dp)
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 4.dp)
-            .savyorCardBorder(shape),
-        shape = shape,
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(colors.triedFg.copy(alpha = pulseAlpha))
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = "Analyzing ${jobs.size} reel(s)...",
-                    fontFamily = SavyorSansFamily,
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.inkPrimary
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            jobs.take(2).forEachIndexed { idx, job ->
-                val (progress, stageLabel) = processingStageInfo(job)
-                val pctText = "${(progress * 100).roundToInt()}%"
-                val labelText = if (job.creator.isNotBlank()) {
-                    "@${job.creator} \u00B7 $stageLabel"
-                } else {
-                    stageLabel
-                }
-                if (idx > 0) Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = labelText,
-                        fontFamily = SavyorSansFamily,
-                        fontSize = 11.5.sp,
-                        color = colors.inkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 8.dp)
-                    )
-                    Text(
-                        text = pctText,
-                        fontFamily = SavyorMonoFamily,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.inkSecondary
-                    )
-                }
-                Spacer(modifier = Modifier.height(5.dp))
-                SavyorLinearProgressBar(
-                    progress = progress,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = strokeDp.toPx()
+            drawArc(
+                color = colors.inkMuted.copy(alpha = 0.22f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+            drawArc(
+                color = colors.inkPrimary,
+                startAngle = -90f,
+                sweepAngle = 360f * animatedProgress,
+                useCenter = false,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+        }
+        if (showText) {
+            Text(
+                text = "$pct%",
+                fontFamily = SavyorSansFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 13.sp,
+                color = colors.inkPrimary
+            )
         }
     }
 }
 
+/**
+ * Frameless 3:4 portrait card directly on the canvas:
+ * - Thumbnail + subtle bottom dark scrim + overlaid short title ONLY (Inter Medium, max 2 lines, white).
+ * - No @creator, category name, or chunky UNREAD badge. At most a quiet 6dp unread dot when UNREAD.
+ * - Processing cards show a matte 3:4 surface with ONLY a circular progress ring & single % inside.
+ */
 @Composable
 fun ReelGridCard(
     reel: ReelEntity,
@@ -1881,187 +1884,121 @@ fun ReelGridCard(
     val isFailed = reel.processingState == "FAILED" || reel.status.equals("FAILED", ignoreCase = true)
     var showErrorDialog by remember { mutableStateOf(false) }
 
-    Card(
-        shape = cardShape,
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .savyorCardBorder(cardShape)
+            .aspectRatio(0.75f)
+            .clip(cardShape)
+            .background(colors.surfaceCard)
             .springPressClickable(enabled = clickEnabled, onClick = onClick)
     ) {
-        Column {
+        if (isProcessing) {
+            val progress = processingProgressFraction(reel)
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(1f)
-                    .background(colors.surfaceRecessed)
+                    .fillMaxSize()
+                    .background(colors.surfaceCard),
+                contentAlignment = Alignment.Center
             ) {
-                if (!reel.thumbnailPath.isNullOrBlank() && File(reel.thumbnailPath).exists()) {
-                    val context = LocalContext.current
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(File(reel.thumbnailPath))
-                            .crossfade(true)
-                            .size(540, 540)
-                            .build(),
-                        contentDescription = reel.title,
-                        modifier = Modifier.fillMaxSize(),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.PlayCircleOutline,
-                            contentDescription = null,
-                            tint = colors.inkMuted.copy(alpha = 0.4f),
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
-                }
-
-                if (isProcessing) {
-                    val (progress, stageLabel) = processingStageInfo(reel)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.bgCanvas.copy(alpha = 0.72f))
-                            .padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            SavyorLinearProgressBar(
-                                progress = progress,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            Text(
-                                text = "$stageLabel (${(progress * 100).roundToInt()}%)",
-                                fontFamily = SavyorSansFamily,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.inkSecondary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                        }
-                    }
-                } else if (isFailed) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.bgCanvas.copy(alpha = 0.78f))
-                            .padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            OutlinedButton(
-                                onClick = onRetry,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.errorFg.copy(alpha = 0.6f))
-                            ) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = null, tint = colors.errorFg, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Retry", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.errorFg)
-                            }
-                            if (!reel.errorMessage.isNullOrBlank()) {
-                                Text(
-                                    text = reel.errorMessage,
-                                    fontFamily = SavyorSansFamily,
-                                    fontSize = 10.sp,
-                                    color = colors.errorFg.copy(alpha = 0.9f),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                                    modifier = Modifier
-                                        .clickable { showErrorDialog = true }
-                                        .padding(horizontal = 4.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (reel.isStarred && !isProcessing) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(8.dp)
-                            .size(26.dp)
-                            .savyorLiquidCrystal(tier = CrystalTier.THUMB_BADGE, shape = CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Star,
-                            contentDescription = "Starred",
-                            tint = colors.starAccent,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    }
-                }
-
-                val showBadge = isProcessing || isFailed || !reel.status.equals("REVIEWED", ignoreCase = true)
-                if (showBadge) {
-                    StatusBadge(
-                        status = if (isProcessing) "PROCESSING" else reel.status,
-                        isFrosted = true,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(8.dp)
+                CircularProgressPercentRing(progress = progress)
+            }
+        } else {
+            if (!reel.thumbnailPath.isNullOrBlank() && File(reel.thumbnailPath).exists()) {
+                val context = LocalContext.current
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(File(reel.thumbnailPath))
+                        .crossfade(true)
+                        .size(540, 720)
+                        .build(),
+                    contentDescription = reel.title,
+                    modifier = Modifier.fillMaxSize(),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.PlayCircleOutline,
+                        contentDescription = null,
+                        tint = colors.inkMuted.copy(alpha = 0.35f),
+                        modifier = Modifier.size(34.dp)
                     )
                 }
             }
 
-            Column(modifier = Modifier.padding(10.dp)) {
+            // Subtle bottom dark scrim for crisp white title contrast
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0.42f to Color.Transparent,
+                            1.00f to Color.Black.copy(alpha = 0.78f)
+                        )
+                    )
+            )
+
+            // Quiet 6.dp unread dot (omitted once read/reviewed/tried)
+            if (!isFailed && reel.status.equals("UNREAD", ignoreCase = true)) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(colors.unreadFg)
+                )
+            }
+
+            if (isFailed) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(colors.surfaceCard.copy(alpha = 0.88f))
+                        .padding(12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilledTonalButton(
+                            onClick = onRetry,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, tint = colors.errorFg, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Retry", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.errorFg)
+                        }
+                        if (!reel.errorMessage.isNullOrBlank()) {
+                            Text(
+                                text = reel.errorMessage,
+                                fontFamily = SavyorSansFamily,
+                                fontSize = 10.5.sp,
+                                color = colors.errorFg.copy(alpha = 0.9f),
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.clickable { showErrorDialog = true }
+                            )
+                        }
+                    }
+                }
+            } else {
                 Text(
-                    text = sanitizeDisplayTitle(reel, isProcessing, isFailed),
-                    style = MaterialTheme.typography.titleMedium,
+                    text = sanitizeDisplayTitle(reel, isProcessing = false, isFailed = false),
+                    fontFamily = SavyorSansFamily,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    color = Color.White,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    color = colors.inkPrimary
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(horizontal = 11.dp, vertical = 10.dp)
                 )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                // Clean monochrome single-line footer: @handle · Category (omit @handle if unavailable)
-                val gridHandle = reel.creatorUsername.ifBlank { reel.creator }.removePrefix("@")
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (gridHandle.isNotBlank()) {
-                        Text(
-                            text = "@$gridHandle",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 11.sp,
-                            color = colors.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Text(
-                            text = " \u00B7 ",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 11.sp,
-                            color = colors.inkMuted
-                        )
-                    }
-                    Text(
-                        text = reel.category,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontSize = 11.sp,
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
             }
         }
     }
@@ -2085,8 +2022,8 @@ private fun ReelErrorDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceElevated,
-        title = { Text("Processing Error", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Bold, color = colors.inkPrimary) },
-        text = { Text(errorMessage, fontFamily = SavyorSansFamily, fontSize = 13.sp, color = colors.inkSecondary) },
+        title = { Text("Processing Error", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary) },
+        text = { Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary) },
         confirmButton = {
             TextButton(onClick = onRetry) {
                 Text("Retry", color = colors.unreadFg)
@@ -2114,13 +2051,11 @@ fun ReelListRow(
     val isFailed = reel.processingState == "FAILED" || reel.status.equals("FAILED", ignoreCase = true)
     var showErrorDialog by remember { mutableStateOf(false) }
 
-    Card(
+    Surface(
         shape = shape,
-        colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+        color = colors.surfaceCard,
         modifier = Modifier
             .fillMaxWidth()
-            .savyorCardBorder(shape)
             .springPressClickable(enabled = clickEnabled, onClick = onClick)
     ) {
         Row(
@@ -2131,47 +2066,37 @@ fun ReelListRow(
         ) {
             Box(
                 modifier = Modifier
-                    .width(72.dp)
-                    .height(92.dp)
+                    .width(66.dp)
+                    .height(88.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(colors.surfaceRecessed)
+                    .background(colors.surfaceRecessed),
+                contentAlignment = Alignment.Center
             ) {
-                if (!reel.thumbnailPath.isNullOrBlank() && File(reel.thumbnailPath).exists()) {
+                if (isProcessing) {
+                    CircularProgressPercentRing(
+                        progress = processingProgressFraction(reel),
+                        sizeDp = 42.dp,
+                        strokeDp = 2.5.dp
+                    )
+                } else if (!reel.thumbnailPath.isNullOrBlank() && File(reel.thumbnailPath).exists()) {
                     val context = LocalContext.current
                     AsyncImage(
                         model = ImageRequest.Builder(context)
                             .data(File(reel.thumbnailPath))
                             .crossfade(true)
-                            .size(320, 420)
+                            .size(300, 400)
                             .build(),
                         contentDescription = reel.title,
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
                 } else {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.PlayCircleOutline,
-                            contentDescription = null,
-                            tint = colors.inkMuted.copy(alpha = 0.4f),
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-                }
-                if (isProcessing) {
-                    val (progress, _) = processingStageInfo(reel)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.bgCanvas.copy(alpha = 0.72f))
-                            .padding(horizontal = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        SavyorLinearProgressBar(
-                            progress = progress,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.PlayCircleOutline,
+                        contentDescription = null,
+                        tint = colors.inkMuted.copy(alpha = 0.4f),
+                        modifier = Modifier.size(24.dp)
+                    )
                 }
             }
 
@@ -2186,123 +2111,71 @@ fun ReelListRow(
                     color = colors.inkPrimary
                 )
 
-                if (isProcessing) {
-                    val (progress, stageLabel) = processingStageInfo(reel)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = stageLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            fontSize = 11.sp,
-                            color = colors.inkMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).padding(end = 6.dp)
-                        )
-                        Text(
-                            text = "${(progress * 100).roundToInt()}%",
-                            fontFamily = SavyorMonoFamily,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.inkSecondary
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    SavyorLinearProgressBar(
-                        progress = progress,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                } else if (isFailed && !reel.errorMessage.isNullOrBlank()) {
+                if (isFailed && !reel.errorMessage.isNullOrBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = reel.errorMessage,
                         style = MaterialTheme.typography.bodySmall,
-                        fontSize = 11.sp,
+                        fontSize = 11.5.sp,
                         color = colors.errorFg,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.clickable { showErrorDialog = true }
                     )
-                } else if (reel.useWhen.isNotBlank()) {
+                } else if (!isProcessing && reel.summary.isNotBlank()) {
                     Spacer(modifier = Modifier.height(4.dp))
-                    val cleanUseWhen = reel.useWhen.replace(
-                        Regex("^(Use when:|Use when|Refer to this note when:?|Refer to this note when)\\s*", RegexOption.IGNORE_CASE),
-                        ""
-                    ).trim()
                     Text(
-                        text = cleanUseWhen,
+                        text = reel.summary,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        if (reel.isStarred) {
-                            Icon(
-                                imageVector = Icons.Filled.Star,
-                                contentDescription = "Starred",
-                                tint = colors.starAccent,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-                        val listHandle = reel.creatorUsername.ifBlank { reel.creator }.removePrefix("@")
+                    val listHandle = reel.creatorUsername.ifBlank { reel.creator }.removePrefix("@")
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         if (listHandle.isNotBlank()) {
                             Text(
-                                text = "@$listHandle",
-                                fontFamily = SavyorSansFamily,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Medium,
+                                text = "@$listHandle · ",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontSize = 11.5.sp,
                                 color = colors.inkMuted,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-                            Text(
-                                text = " \u00B7 ",
-                                fontFamily = SavyorSansFamily,
-                                fontSize = 11.sp,
-                                color = colors.inkMuted
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Text(
                             text = reel.category,
-                            fontFamily = SavyorSansFamily,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Medium,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontSize = 11.5.sp,
                             color = colors.inkSecondary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(modifier = Modifier.width(8.dp))
+
                     if (isFailed) {
-                        OutlinedButton(
+                        TextButton(
                             onClick = onRetry,
-                            shape = RoundedCornerShape(8.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            border = BorderStroke(1.dp, colors.errorFg.copy(alpha = 0.6f))
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                         ) {
-                            Text("Retry", fontFamily = SavyorSansFamily, fontSize = 10.5.sp, color = colors.errorFg)
+                            Text("Retry", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.errorFg)
                         }
-                    } else if (isProcessing || !reel.status.equals("REVIEWED", ignoreCase = true)) {
-                        StatusBadge(status = if (isProcessing) "PROCESSING" else reel.status)
+                    } else if (!isProcessing && reel.status.equals("UNREAD", ignoreCase = true)) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(colors.unreadFg)
+                        )
                     }
                 }
             }
@@ -2333,7 +2206,7 @@ fun ReelCompactRow(
         modifier = Modifier
             .fillMaxWidth()
             .springPressClickable(enabled = clickEnabled, onClick = onClick)
-            .padding(vertical = 8.dp),
+            .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
@@ -2343,7 +2216,14 @@ fun ReelCompactRow(
                 .background(colors.surfaceRecessed),
             contentAlignment = Alignment.Center
         ) {
-            if (!reel.thumbnailPath.isNullOrBlank() && File(reel.thumbnailPath).exists()) {
+            if (isProcessing) {
+                CircularProgressPercentRing(
+                    progress = processingProgressFraction(reel),
+                    sizeDp = 30.dp,
+                    strokeDp = 2.dp,
+                    showText = false
+                )
+            } else if (!reel.thumbnailPath.isNullOrBlank() && File(reel.thumbnailPath).exists()) {
                 val context = LocalContext.current
                 AsyncImage(
                     model = ImageRequest.Builder(context)
@@ -2376,52 +2256,41 @@ fun ReelCompactRow(
                 color = colors.inkPrimary
             )
             if (isProcessing) {
-                val (progress, stageLabel) = processingStageInfo(reel)
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    SavyorLinearProgressBar(
-                        progress = progress,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "$stageLabel ${(progress * 100).roundToInt()}%",
-                        fontFamily = SavyorSansFamily,
-                        fontSize = 10.sp,
-                        color = colors.inkMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                val pct = (processingProgressFraction(reel) * 100f).roundToInt()
+                Text(
+                    text = "$pct%",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkMuted
+                )
             } else if (isFailed && !reel.errorMessage.isNullOrBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = reel.errorMessage,
-                    fontFamily = SavyorSansFamily,
-                    fontSize = 10.5.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     color = colors.errorFg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            } else {
+                val handle = reel.creatorUsername.ifBlank { reel.creator }.removePrefix("@")
+                val meta = if (handle.isNotBlank()) "@$handle · ${reel.category}" else reel.category
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
         }
 
-        Spacer(modifier = Modifier.width(8.dp))
-
-        if (reel.isStarred && !isProcessing) {
-            Icon(
-                imageVector = Icons.Filled.Star,
-                contentDescription = "Starred",
-                tint = colors.starAccent,
-                modifier = Modifier.size(14.dp)
+        if (!isProcessing && !isFailed && reel.status.equals("UNREAD", ignoreCase = true)) {
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(colors.unreadFg)
             )
-            Spacer(modifier = Modifier.width(6.dp))
-        }
-
-        if (isProcessing || isFailed || !reel.status.equals("REVIEWED", ignoreCase = true)) {
-            StatusBadge(status = if (isProcessing) "PROCESSING" else reel.status)
         }
     }
 }
@@ -2441,16 +2310,15 @@ fun EmptyLibraryView(onAddClick: () -> Unit) {
         ) {
             Surface(
                 shape = CircleShape,
-                color = colors.surfaceRecessed,
-                border = BorderStroke(1.dp, colors.borderSubtle),
-                modifier = Modifier.size(72.dp)
+                color = colors.surfaceCard,
+                modifier = Modifier.size(68.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Outlined.BookmarkBorder,
                         contentDescription = null,
                         tint = colors.inkPrimary,
-                        modifier = Modifier.size(34.dp)
+                        modifier = Modifier.size(30.dp)
                     )
                 }
             }
@@ -2465,7 +2333,7 @@ fun EmptyLibraryView(onAddClick: () -> Unit) {
                 text = "Share any Instagram reel to Savyor, or tap below to paste a reel link.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkSecondary,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 24.dp)
             )
             Spacer(modifier = Modifier.height(20.dp))
@@ -2475,11 +2343,11 @@ fun EmptyLibraryView(onAddClick: () -> Unit) {
                     containerColor = colors.ctaBg,
                     contentColor = colors.ctaFg
                 ),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Save Reel", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
+                Text("Save Reel", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
             }
         }
     }
@@ -2505,7 +2373,7 @@ fun EmptySearchView(
                 imageVector = Icons.Rounded.Search,
                 contentDescription = null,
                 tint = colors.inkMuted.copy(alpha = 0.5f),
-                modifier = Modifier.size(44.dp)
+                modifier = Modifier.size(40.dp)
             )
             Spacer(modifier = Modifier.height(12.dp))
             Text(
@@ -2515,17 +2383,16 @@ fun EmptySearchView(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = if (query.isNotBlank()) "No notes, transcripts, or visual cues matched \"$query\"." else "No reels match the active filters.",
+                text = if (query.isNotBlank()) "No notes, transcripts, or creators matched \"$query\"." else "No reels match the active filters.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkSecondary,
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                textAlign = TextAlign.Center,
                 modifier = Modifier.padding(horizontal = 24.dp)
             )
             Spacer(modifier = Modifier.height(16.dp))
-            OutlinedButton(
+            FilledTonalButton(
                 onClick = onClearSearch,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, colors.borderSubtle)
+                shape = RoundedCornerShape(12.dp)
             ) {
                 Text("Clear search", fontFamily = SavyorSansFamily, fontSize = 13.sp, color = colors.inkPrimary)
             }

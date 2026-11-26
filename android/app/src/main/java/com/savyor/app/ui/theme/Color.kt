@@ -6,12 +6,15 @@ import androidx.compose.ui.graphics.Color
 
 enum class SavyorThemeMode(val label: String) {
     SYSTEM("System"),
-    OBSIDIAN("Obsidian"),
-    PORCELAIN("Porcelain");
+    LIGHT("Light"),
+    DARK("Dark");
 
     companion object {
-        fun fromString(raw: String): SavyorThemeMode =
-            entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: SYSTEM
+        fun fromString(raw: String): SavyorThemeMode = when (raw.trim().uppercase()) {
+            "LIGHT", "PORCELAIN" -> LIGHT
+            "DARK", "OBSIDIAN" -> DARK
+            else -> SYSTEM
+        }
     }
 }
 
@@ -23,42 +26,16 @@ data class SavyorColors(
     val surfaceElevated: Color,
     val surfaceRecessed: Color,
     val surfacePressed: Color,
+    val pillFill: Color,
     val inkPrimary: Color,
     val inkSecondary: Color,
     val inkMuted: Color,
+    val hairlineSubtle: Color,
     val borderSubtle: Color,
     val borderFocus: Color,
     val ctaBg: Color,
     val ctaFg: Color,
-    // CrystalTier.CHROME tokens
-    val chromeGradTop: Color,
-    val chromeGradBottom: Color,
-    val chromeDomeTop: Color,
-    val chromeDomeMid: Color,
-    val chromeRim0: Color,
-    val chromeRim28: Color,
-    val chromeRim55: Color,
-    val chromeRim82: Color,
-    val chromeRim100: Color,
-    val chromeBottomCaustic: Color,
-    // CrystalTier.PILL tokens
-    val pillFill: Color,
-    val pillSheenTop: Color,
-    val pillRimTop: Color,
-    val pillRimBottom: Color,
-    // CrystalTier.THUMB_BADGE tokens
-    val thumbBadgeFill: Color,
-    val thumbBadgeRimTop: Color,
-    val thumbBadgeRimBottom: Color,
-    // CrystalTier.SHEET tokens
-    val sheetFill: Color,
-    val sheetRimTop: Color,
-    val sheetRimBottom: Color,
-    val sheetCausticGlow: Color,
-    // Sculpted Card Border
-    val cardRimTop: Color,
-    val cardRimBottom: Color,
-    // Status badge tokens
+    // Status tokens
     val unreadFg: Color,
     val unreadBg: Color,
     val reviewedFg: Color,
@@ -75,125 +52,70 @@ data class SavyorColors(
     val starAccent: Color
 )
 
-val ObsidianSavyorColors = SavyorColors(
+val DarkSavyorColors = SavyorColors(
     isDark = true,
-    bgCanvas = Color(0xFF09090B),
-    surfaceCard = Color(0xFF121215),
-    surfaceElevated = Color(0xFF1A1A1F),
-    surfaceRecessed = Color(0xFF0E0E11),
-    surfacePressed = Color(0xFF232329),
-    inkPrimary = Color(0xFFF4F4F5),
-    inkSecondary = Color(0xFFA8A8B3),
-    inkMuted = Color(0xFF878794),
-    borderSubtle = Color(0xFF242429),
-    borderFocus = Color(0xFF71717A),
-    ctaBg = Color(0xFFF4F4F5),
-    ctaFg = Color(0xFF09090B),
-    // CHROME (high-opacity frosted obsidian so scrolled text never bleeds through)
-    chromeGradTop = Color(0xF214141A),
-    chromeGradBottom = Color(0xF60F0F14),
-    chromeDomeTop = Color(0x24FFFFFF),
-    chromeDomeMid = Color(0x08E0F2FE),
-    chromeRim0 = Color(0x7AFFFFFF),
-    chromeRim28 = Color(0x28BAE6FD),
-    chromeRim55 = Color(0x14FFFFFF),
-    chromeRim82 = Color(0x20E9D5FF),
-    chromeRim100 = Color(0x38FFFFFF),
-    chromeBottomCaustic = Color(0x14FFFFFF),
-    // PILL
-    pillFill = Color(0xB8191921),
-    pillSheenTop = Color(0x1CFFFFFF),
-    pillRimTop = Color(0x5CFFFFFF),
-    pillRimBottom = Color(0x14FFFFFF),
-    // THUMB_BADGE
-    thumbBadgeFill = Color(0xCC0D0D12),
-    thumbBadgeRimTop = Color(0x66FFFFFF),
-    thumbBadgeRimBottom = Color(0x18FFFFFF),
-    // SHEET
-    sheetFill = Color(0xEB15151B),
-    sheetRimTop = Color(0x55FFFFFF),
-    sheetRimBottom = Color(0x14FFFFFF),
-    sheetCausticGlow = Color(0x18FFFFFF),
-    // Sculpted card rim
-    cardRimTop = Color(0x28FFFFFF),
-    cardRimBottom = Color(0xFF242429),
-    // Status badges
-    unreadFg = Color(0xFF60A5FA),
-    unreadBg = Color(0xFF1D2735),
-    reviewedFg = Color(0xFFFBBF24),
-    reviewedBg = Color(0xFF332A17),
-    triedFg = Color(0xFF34D399),
-    triedBg = Color(0xFF172D27),
-    errorFg = Color(0xFFF87171),
-    errorBg = Color(0xFF321F22),
-    caveatBg = Color(0xFF201A12),
-    caveatBorder = Color(0xFF3A2E1C),
-    caveatText = Color(0xFFFBBF24),
-    starAccent = Color(0xFFFBBF24)
+    bgCanvas = Color(0xFF0D0D0F),
+    surfaceCard = Color(0xFF17171B),
+    surfaceElevated = Color(0xFF1E1E24),
+    surfaceRecessed = Color(0xFF131317),
+    surfacePressed = Color(0xFF25252C),
+    pillFill = Color(0xFF1E1E24),
+    inkPrimary = Color(0xFFF3F3F5),
+    inkSecondary = Color(0xFFB4B4BE),
+    inkMuted = Color(0xFF8C8C96),
+    hairlineSubtle = Color(0x14FFFFFF), // 8% white hairline
+    borderSubtle = Color(0x14FFFFFF),
+    borderFocus = Color(0xFF6B6B76),
+    ctaBg = Color(0xFFF3F3F5),
+    ctaFg = Color(0xFF0D0D0F),
+    unreadFg = Color(0xFF7CB4FA),
+    unreadBg = Color(0xFF1B2432),
+    reviewedFg = Color(0xFFE9BA57),
+    reviewedBg = Color(0xFF2A2417),
+    triedFg = Color(0xFF4CC99B),
+    triedBg = Color(0xFF162923),
+    errorFg = Color(0xFFEC7070),
+    errorBg = Color(0xFF2B1C1E),
+    caveatBg = Color(0xFF1E1A15),
+    caveatBorder = Color(0x1FFBBF24),
+    caveatText = Color(0xFFE9BA57),
+    starAccent = Color(0xFFE9BA57)
 )
 
-val PorcelainSavyorColors = SavyorColors(
+val LightSavyorColors = SavyorColors(
     isDark = false,
-    bgCanvas = Color(0xFFF8F7F4),
-    surfaceCard = Color(0xFFFFFFFF),
-    surfaceElevated = Color(0xFFFFFFFF),
-    surfaceRecessed = Color(0xFFEFEEEA),
-    surfacePressed = Color(0xFFE5E4DE),
-    inkPrimary = Color(0xFF111113),
-    inkSecondary = Color(0xFF4E4E57),
-    inkMuted = Color(0xFF666670),
-    borderSubtle = Color(0xFFE6E4DD),
-    borderFocus = Color(0xFF71717A),
-    ctaBg = Color(0xFF111113),
-    ctaFg = Color(0xFFFAF9F6),
-    // CHROME (high-opacity frosted porcelain so scrolled text never bleeds through)
-    chromeGradTop = Color(0xF5FFFFFF),
-    chromeGradBottom = Color(0xF8F5F4EF),
-    chromeDomeTop = Color(0x99FFFFFF),
-    chromeDomeMid = Color(0x28FFFFFF),
-    chromeRim0 = Color(0xFFFFFFFF),
-    chromeRim28 = Color(0x88E0F2FE),
-    chromeRim55 = Color(0x1C111113),
-    chromeRim82 = Color(0x24111113),
-    chromeRim100 = Color(0x30111113),
-    chromeBottomCaustic = Color(0x18111113),
-    // PILL
-    pillFill = Color(0xCCFFFFFF),
-    pillSheenTop = Color(0x66FFFFFF),
-    pillRimTop = Color(0xFFFFFFFF),
-    pillRimBottom = Color(0x22111113),
-    // THUMB_BADGE
-    thumbBadgeFill = Color(0xE0FFFFFF),
-    thumbBadgeRimTop = Color(0xFFFFFFFF),
-    thumbBadgeRimBottom = Color(0x28111113),
-    // SHEET
-    sheetFill = Color(0xF2FAF9F6),
-    sheetRimTop = Color(0xFFFFFFFF),
-    sheetRimBottom = Color(0x1F111113),
-    sheetCausticGlow = Color(0x55FFFFFF),
-    // Sculpted card rim
-    cardRimTop = Color(0xFFFFFFFF),
-    cardRimBottom = Color(0xFFE6E4DD),
-    // Status badges
-    unreadFg = Color(0xFF1D4ED8),
-    unreadBg = Color(0xFFE8EDFB),
+    bgCanvas = Color(0xFFFAFAFA),
+    surfaceCard = Color(0xFFF0F0F3),
+    surfaceElevated = Color(0xFFF6F6F9),
+    surfaceRecessed = Color(0xFFE8E8ED),
+    surfacePressed = Color(0xFFDFDFE6),
+    pillFill = Color(0xFFEFEFF3),
+    inkPrimary = Color(0xFF141416),
+    inkSecondary = Color(0xFF4A4A53),
+    inkMuted = Color(0xFF6E6E78),
+    hairlineSubtle = Color(0x14141416), // 8% dark hairline
+    borderSubtle = Color(0x14141416),
+    borderFocus = Color(0xFF6E6E78),
+    ctaBg = Color(0xFF141416),
+    ctaFg = Color(0xFFFAFAFA),
+    unreadFg = Color(0xFF2563EB),
+    unreadBg = Color(0xFFE7EEFC),
     reviewedFg = Color(0xFF92400E),
-    reviewedBg = Color(0xFFFAEFE1),
+    reviewedBg = Color(0xFFF6ECDD),
     triedFg = Color(0xFF047857),
-    triedBg = Color(0xFFE6F2EE),
+    triedBg = Color(0xFFE3F0EA),
     errorFg = Color(0xFFB91C1C),
-    errorBg = Color(0xFFF8E8E8),
-    caveatBg = Color(0xFFFAF4EA),
-    caveatBorder = Color(0xFFEAD8B8),
+    errorBg = Color(0xFFF6E7E7),
+    caveatBg = Color(0xFFF6F1E7),
+    caveatBorder = Color(0x1F92400E),
     caveatText = Color(0xFF92400E),
     starAccent = Color(0xFFD97706)
 )
 
-val LocalSavyorColors = staticCompositionLocalOf { PorcelainSavyorColors }
+val LocalSavyorColors = staticCompositionLocalOf { LightSavyorColors }
 
-// Compatibility aliases
-val SavyorLightAccent = Color(0xFF111113)
-val SavyorDarkAccent = Color(0xFFF4F4F5)
+val SavyorLightAccent = Color(0xFF141416)
+val SavyorDarkAccent = Color(0xFFF3F3F5)
 
 // --- CURATED CATEGORY SWATCHES & THEME-AWARE DOT COLORS ---
 data class CategoryColorSwatch(

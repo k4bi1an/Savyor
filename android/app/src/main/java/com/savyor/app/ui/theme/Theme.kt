@@ -24,46 +24,46 @@ object SavyorThemeState {
     }
 }
 
-private val ObsidianColorScheme = darkColorScheme(
-    primary = ObsidianSavyorColors.ctaBg,
-    onPrimary = ObsidianSavyorColors.ctaFg,
-    primaryContainer = ObsidianSavyorColors.surfaceElevated,
-    onPrimaryContainer = ObsidianSavyorColors.inkPrimary,
-    secondary = ObsidianSavyorColors.inkSecondary,
-    onSecondary = ObsidianSavyorColors.bgCanvas,
-    secondaryContainer = ObsidianSavyorColors.surfaceRecessed,
-    onSecondaryContainer = ObsidianSavyorColors.inkPrimary,
-    background = ObsidianSavyorColors.bgCanvas,
-    surface = ObsidianSavyorColors.surfaceCard,
-    surfaceVariant = ObsidianSavyorColors.surfaceRecessed,
+private val DarkColorScheme = darkColorScheme(
+    primary = DarkSavyorColors.ctaBg,
+    onPrimary = DarkSavyorColors.ctaFg,
+    primaryContainer = DarkSavyorColors.surfaceElevated,
+    onPrimaryContainer = DarkSavyorColors.inkPrimary,
+    secondary = DarkSavyorColors.inkSecondary,
+    onSecondary = DarkSavyorColors.bgCanvas,
+    secondaryContainer = DarkSavyorColors.surfaceRecessed,
+    onSecondaryContainer = DarkSavyorColors.inkPrimary,
+    background = DarkSavyorColors.bgCanvas,
+    surface = DarkSavyorColors.surfaceCard,
+    surfaceVariant = DarkSavyorColors.surfaceRecessed,
     surfaceTint = Color.Transparent,
-    onBackground = ObsidianSavyorColors.inkPrimary,
-    onSurface = ObsidianSavyorColors.inkPrimary,
-    onSurfaceVariant = ObsidianSavyorColors.inkSecondary,
-    outline = ObsidianSavyorColors.borderSubtle,
-    outlineVariant = ObsidianSavyorColors.borderSubtle,
-    error = ObsidianSavyorColors.errorFg
+    onBackground = DarkSavyorColors.inkPrimary,
+    onSurface = DarkSavyorColors.inkPrimary,
+    onSurfaceVariant = DarkSavyorColors.inkSecondary,
+    outline = DarkSavyorColors.hairlineSubtle,
+    outlineVariant = DarkSavyorColors.hairlineSubtle,
+    error = DarkSavyorColors.errorFg
 )
 
-private val PorcelainColorScheme = lightColorScheme(
-    primary = PorcelainSavyorColors.ctaBg,
-    onPrimary = PorcelainSavyorColors.ctaFg,
-    primaryContainer = PorcelainSavyorColors.surfaceRecessed,
-    onPrimaryContainer = PorcelainSavyorColors.inkPrimary,
-    secondary = PorcelainSavyorColors.inkSecondary,
-    onSecondary = PorcelainSavyorColors.ctaFg,
-    secondaryContainer = PorcelainSavyorColors.surfaceRecessed,
-    onSecondaryContainer = PorcelainSavyorColors.inkPrimary,
-    background = PorcelainSavyorColors.bgCanvas,
-    surface = PorcelainSavyorColors.surfaceCard,
-    surfaceVariant = PorcelainSavyorColors.surfaceRecessed,
+private val LightColorScheme = lightColorScheme(
+    primary = LightSavyorColors.ctaBg,
+    onPrimary = LightSavyorColors.ctaFg,
+    primaryContainer = LightSavyorColors.surfaceRecessed,
+    onPrimaryContainer = LightSavyorColors.inkPrimary,
+    secondary = LightSavyorColors.inkSecondary,
+    onSecondary = LightSavyorColors.ctaFg,
+    secondaryContainer = LightSavyorColors.surfaceRecessed,
+    onSecondaryContainer = LightSavyorColors.inkPrimary,
+    background = LightSavyorColors.bgCanvas,
+    surface = LightSavyorColors.surfaceCard,
+    surfaceVariant = LightSavyorColors.surfaceRecessed,
     surfaceTint = Color.Transparent,
-    onBackground = PorcelainSavyorColors.inkPrimary,
-    onSurface = PorcelainSavyorColors.inkPrimary,
-    onSurfaceVariant = PorcelainSavyorColors.inkSecondary,
-    outline = PorcelainSavyorColors.borderSubtle,
-    outlineVariant = PorcelainSavyorColors.borderSubtle,
-    error = PorcelainSavyorColors.errorFg
+    onBackground = LightSavyorColors.inkPrimary,
+    onSurface = LightSavyorColors.inkPrimary,
+    onSurfaceVariant = LightSavyorColors.inkSecondary,
+    outline = LightSavyorColors.hairlineSubtle,
+    outlineVariant = LightSavyorColors.hairlineSubtle,
+    error = LightSavyorColors.errorFg
 )
 
 @Composable
@@ -74,12 +74,12 @@ fun SavyorAppTheme(
     val systemDark = isSystemInDarkTheme()
     val darkTheme = when (themeMode) {
         SavyorThemeMode.SYSTEM -> systemDark
-        SavyorThemeMode.OBSIDIAN -> true
-        SavyorThemeMode.PORCELAIN -> false
+        SavyorThemeMode.DARK -> true
+        SavyorThemeMode.LIGHT -> false
     }
 
-    val savyorColors = if (darkTheme) ObsidianSavyorColors else PorcelainSavyorColors
-    val colorScheme = if (darkTheme) ObsidianColorScheme else PorcelainColorScheme
+    val savyorColors = if (darkTheme) DarkSavyorColors else LightSavyorColors
+    val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
     val view = LocalView.current
 
     if (!view.isInEditMode) {
@@ -108,7 +108,7 @@ fun SavyorTheme(
     content: @Composable () -> Unit
 ) {
     SavyorAppTheme(
-        themeMode = if (darkTheme) SavyorThemeMode.OBSIDIAN else SavyorThemeMode.PORCELAIN,
+        themeMode = if (darkTheme) SavyorThemeMode.DARK else SavyorThemeMode.LIGHT,
         content = content
     )
 }

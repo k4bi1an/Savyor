@@ -23,15 +23,19 @@ data class RestoreStats(
 object BackupRestoreManager {
 
     private const val TAG = "BackupRestoreManager"
-    private const val SQLITE_HEADER = "SQLite format 3\u0000"
 
     /**
-     * Checkpoints SQLite WAL and archives savyor.db + all snapshots into a .zip file via SAF URI.
+     * Checkpoints SQLite WAL and archives savyor.db (and optionally WebP snapshots) into a .zip file via SAF URI.
+     * - [includeSnapshots] = false -> "Notes only (.zip)"
+     * - [includeSnapshots] = true  -> "Full backup (.zip)"
      */
-    suspend fun exportBackup(context: Context, destUri: Uri): Result<BackupStats> = withContext(Dispatchers.IO) {
+    suspend fun exportBackup(
+        context: Context,
+        destUri: Uri,
+        includeSnapshots: Boolean = true
+    ): Result<BackupStats> = withContext(Dispatchers.IO) {
         runCatching {
             val db = SavyorDatabase.getInstance(context)
-            // 1. Checkpoint SQLite WAL to flush all pages to savyor.db
             try {
                 db.openHelper.writableDatabase.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
             } catch (e: Exception) {
@@ -51,7 +55,6 @@ object BackupRestoreManager {
                 ?: throw IOException("Cannot open output stream for URI: $destUri")
 
             ZipOutputStream(BufferedOutputStream(outputStream)).use { zipOut ->
-                // Write database
                 val dbEntry = ZipEntry("database/savyor.db")
                 dbEntry.time = dbFile.lastModified()
                 zipOut.putNextEntry(dbEntry)
@@ -60,8 +63,7 @@ object BackupRestoreManager {
                 }
                 zipOut.closeEntry()
 
-                // Write snapshots
-                if (snapshotsDir.exists() && snapshotsDir.isDirectory) {
+                if (includeSnapshots && snapshotsDir.exists() && snapshotsDir.isDirectory) {
                     snapshotsDir.walkTopDown().forEach { file ->
                         if (file.isFile) {
                             val relativePath = "snapshots/" + file.relativeTo(snapshotsDir).path.replace('\\', '/')
@@ -78,7 +80,7 @@ object BackupRestoreManager {
                 }
             }
 
-            Log.i(TAG, "Exported backup: $snapshotsArchived snapshots, $bytesWritten db/snapshot bytes")
+            Log.i(TAG, "Exported backup (includeSnapshots=$includeSnapshots): $snapshotsArchived snapshots, $bytesWritten bytes")
             BackupStats(
                 fileSizeBytes = bytesWritten,
                 snapshotCount = snapshotsArchived
@@ -87,27 +89,25 @@ object BackupRestoreManager {
     }
 
     /**
-     * Safely validates and extracts a Savyor backup .zip file, guarding against Zip Slip path traversal.
+     * Safely validates and extracts a Savyor backup .zip file (Notes-only or Full),
+     * guarding against Zip Slip path traversal and corrupt SQLite headers.
      */
     suspend fun importBackup(context: Context, srcUri: Uri): Result<RestoreStats> = withContext(Dispatchers.IO) {
         runCatching {
             val inputStream = context.contentResolver.openInputStream(srcUri)
                 ?: throw IOException("Cannot open input stream for URI: $srcUri")
 
-            // 1. Staging directory in cache
             val stagingDir = File(context.cacheDir, "restore_staging_${System.currentTimeMillis()}")
             if (!stagingDir.exists()) stagingDir.mkdirs()
 
             var extractedSnapshots = 0
 
             try {
-                // 2. Extract with strict Zip Slip path traversal validation
                 ZipInputStream(BufferedInputStream(inputStream)).use { zipIn ->
                     var entry: ZipEntry? = zipIn.nextEntry
                     while (entry != null) {
                         val destinationFile = File(stagingDir, entry.name)
 
-                        // Path traversal (Zip Slip) security check
                         val canonicalDestinationPath = destinationFile.canonicalPath
                         val canonicalStagingPath = stagingDir.canonicalPath + File.separator
                         if (!canonicalDestinationPath.startsWith(canonicalStagingPath) &&
@@ -132,7 +132,6 @@ object BackupRestoreManager {
                     }
                 }
 
-                // 3. Verify staged database exists and is valid SQLite
                 val stagedDbFile = File(stagingDir, "database/savyor.db")
                 if (!stagedDbFile.exists()) {
                     throw IllegalArgumentException("Invalid Savyor backup: database/savyor.db not found in archive")
@@ -140,20 +139,16 @@ object BackupRestoreManager {
 
                 validateSqliteHeader(stagedDbFile)
 
-                // 4. Safely close current Room DB instance
                 SavyorDatabase.closeAndResetInstance()
 
-                // 5. Replace database files
                 val targetDbFile = context.getDatabasePath("savyor.db")
                 targetDbFile.parentFile?.mkdirs()
 
-                // Remove existing WAL and SHM files
                 File(targetDbFile.path + "-wal").delete()
                 File(targetDbFile.path + "-shm").delete()
 
                 stagedDbFile.copyTo(targetDbFile, overwrite = true)
 
-                // 6. Restore snapshots
                 val stagedSnapshotsDir = File(stagingDir, "snapshots")
                 val targetSnapshotsDir = File(context.filesDir, "snapshots")
                 if (stagedSnapshotsDir.exists() && stagedSnapshotsDir.isDirectory) {
@@ -161,7 +156,6 @@ object BackupRestoreManager {
                     stagedSnapshotsDir.copyRecursively(targetSnapshotsDir, overwrite = true)
                 }
 
-                // 7. Reopen Room database and get reel count
                 val restoredDb = SavyorDatabase.getInstance(context)
                 val reelCount = restoredDb.reelDao().countAll()
 
@@ -171,7 +165,6 @@ object BackupRestoreManager {
                     snapshotCount = extractedSnapshots
                 )
             } finally {
-                // Always clean up staging directory
                 stagingDir.deleteRecursively()
             }
         }

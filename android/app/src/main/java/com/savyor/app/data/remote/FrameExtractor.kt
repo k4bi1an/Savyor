@@ -46,8 +46,57 @@ class FrameExtractor(private val context: Context) : IFrameExtractor {
         private const val DARK_LUMA_THRESHOLD = 22.0
         private const val BRIGHT_LUMA_THRESHOLD = 242.0
         private const val MIN_LUMA_VARIANCE = 140.0
-        private const val DUPLICATE_MAD_THRESHOLD = 8.0
+        const val DUPLICATE_MAD_THRESHOLD = 10.0
+        const val COVER_MOMENT_MIN_GAP_US = 3_000_000L
+
+        fun shouldSkipMomentNearCover(
+            momentTimeUs: Long,
+            coverTimeUs: Long,
+            minGapUs: Long = COVER_MOMENT_MIN_GAP_US
+        ): Boolean {
+            if (coverTimeUs < 0L) return false
+            return abs(momentTimeUs - coverTimeUs) < minGapUs
+        }
+
+        fun compute16x16LumaSignature(bitmap: Bitmap): IntArray {
+            val sample = Bitmap.createScaledBitmap(bitmap, 16, 16, false)
+            val sig = IntArray(256)
+            try {
+                var idx = 0
+                for (y in 0 until 16) {
+                    for (x in 0 until 16) {
+                        val p = sample.getPixel(x, y)
+                        sig[idx++] = (0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)).toInt()
+                    }
+                }
+            } finally {
+                if (sample !== bitmap) sample.recycle()
+            }
+            return sig
+        }
+
+        fun meanAbsoluteDifference(a: IntArray, b: IntArray): Double {
+            if (a.size != b.size || a.isEmpty()) return Double.MAX_VALUE
+            var total = 0L
+            for (i in a.indices) {
+                total += abs(a[i] - b[i])
+            }
+            return total.toDouble() / a.size.toDouble()
+        }
+
+        fun isNearDuplicateSignature(
+            candidate: IntArray,
+            existingSignatures: List<IntArray>,
+            threshold: Double = DUPLICATE_MAD_THRESHOLD
+        ): Boolean = existingSignatures.any { prev ->
+            meanAbsoluteDifference(prev, candidate) < threshold
+        }
     }
+
+    private data class CoverFrameSelection(
+        val bitmap: Bitmap,
+        val timestampUs: Long
+    )
 
     fun readVideoDurationSec(videoFile: File): Int {
         val retriever = MediaMetadataRetriever()
@@ -80,6 +129,7 @@ class FrameExtractor(private val context: Context) : IFrameExtractor {
         var thumbnailPath: String? = null
         var coverSizeBytes = 0L
         var durationSec = 0
+        var coverTimeUs = -1L
         val momentsWithImages = mutableListOf<KeyMomentWithImage>()
         val savedSignatures = mutableListOf<IntArray>()
 
@@ -91,34 +141,40 @@ class FrameExtractor(private val context: Context) : IFrameExtractor {
             durationSec = (durationMs / 1000L).toInt().coerceAtLeast(1)
 
             // 1. Extract cover thumbnail (540px max width, quality 78 WebP)
-            val thumbRaw = extractBestCoverFrame(retriever, durationMs, durationUs, keyMoments)
-            if (thumbRaw != null) {
+            val coverSelection = extractBestCoverFrame(retriever, durationMs, durationUs, keyMoments)
+            if (coverSelection != null) {
+                coverTimeUs = coverSelection.timestampUs
+                savedSignatures.add(compute16x16LumaSignature(coverSelection.bitmap))
                 val thumbFile = File(outputDir, "thumb.webp")
                 coverSizeBytes = ImageCompressor.saveOptimizedWebp(
-                    bitmap = thumbRaw,
+                    bitmap = coverSelection.bitmap,
                     outFile = thumbFile,
                     maxWidthPx = 540,
                     quality = 78
                 )
                 thumbnailPath = thumbFile.absolutePath
-                thumbRaw.recycle()
+                coverSelection.bitmap.recycle()
             }
 
             // 2. Extract up to 5 key-moment frames (720px max width, quality 80 WebP)
-            //    with blank-frame nudge (+/-400ms) and 16x16 MAD duplicate filtering.
+            //    skipping timestamps within 3s of the cover frame and dropping near-identical frames.
             val momentsToExtract = keyMoments.take(5)
             val totalSteps = (1 + momentsToExtract.size).coerceAtLeast(1)
             onProgress(1, totalSteps)
             momentsToExtract.forEachIndexed { index, moment ->
                 val rawTimeUs = (moment.timestampSec.toLong() * 1_000_000L)
                     .coerceIn(0L, (durationUs - 100_000L).coerceAtLeast(0L))
+
+                if (shouldSkipMomentNearCover(rawTimeUs, coverTimeUs)) {
+                    Log.d(TAG, "Skipped moment at ${moment.timestampSec}s (within 3s of cover) for $shortcode")
+                    onProgress(index + 2, totalSteps)
+                    return@forEachIndexed
+                }
+
                 val frameRaw = extractNonBlankMomentFrame(retriever, rawTimeUs, durationUs)
                 if (frameRaw != null) {
                     val signature = compute16x16LumaSignature(frameRaw)
-                    val isDuplicate = savedSignatures.any { prev ->
-                        meanAbsoluteDifference(prev, signature) < DUPLICATE_MAD_THRESHOLD
-                    }
-                    if (!isDuplicate) {
+                    if (!isNearDuplicateSignature(signature, savedSignatures)) {
                         savedSignatures.add(signature)
                         val frameFile = File(outputDir, "moment_${index}_${moment.timestampSec}s.webp")
                         ImageCompressor.saveOptimizedWebp(
@@ -171,7 +227,7 @@ class FrameExtractor(private val context: Context) : IFrameExtractor {
         durationMs: Long,
         durationUs: Long,
         keyMoments: List<KeyMomentAnalysis>
-    ): Bitmap? {
+    ): CoverFrameSelection? {
         val primaryUs = minOf(1_500_000L, (durationUs * 15L) / 100L).coerceAtLeast(250_000L)
         val candidatesUs = buildList {
             add(primaryUs)
@@ -183,20 +239,20 @@ class FrameExtractor(private val context: Context) : IFrameExtractor {
             add((durationUs * 35L) / 100L)
         }.distinct()
 
-        var fallbackBitmap: Bitmap? = null
+        var fallbackSelection: CoverFrameSelection? = null
         for (timeUs in candidatesUs) {
             val frame = getFrameAtExactOrSync(retriever, timeUs) ?: continue
             if (!isBlankOrLowVarianceFrame(frame)) {
-                fallbackBitmap?.recycle()
-                return frame
+                fallbackSelection?.bitmap?.recycle()
+                return CoverFrameSelection(frame, timeUs)
             }
-            if (fallbackBitmap == null) {
-                fallbackBitmap = frame
+            if (fallbackSelection == null) {
+                fallbackSelection = CoverFrameSelection(frame, timeUs)
             } else {
                 frame.recycle()
             }
         }
-        return fallbackBitmap
+        return fallbackSelection
     }
 
     private fun extractNonBlankMomentFrame(
@@ -247,30 +303,5 @@ class FrameExtractor(private val context: Context) : IFrameExtractor {
         } finally {
             if (sample !== bitmap) sample.recycle()
         }
-    }
-
-    private fun compute16x16LumaSignature(bitmap: Bitmap): IntArray {
-        val sample = Bitmap.createScaledBitmap(bitmap, 16, 16, false)
-        val sig = IntArray(256)
-        try {
-            var idx = 0
-            for (y in 0 until 16) {
-                for (x in 0 until 16) {
-                    val p = sample.getPixel(x, y)
-                    sig[idx++] = (0.299 * Color.red(p) + 0.587 * Color.green(p) + 0.114 * Color.blue(p)).toInt()
-                }
-            }
-        } finally {
-            if (sample !== bitmap) sample.recycle()
-        }
-        return sig
-    }
-
-    private fun meanAbsoluteDifference(a: IntArray, b: IntArray): Double {
-        var total = 0L
-        for (i in a.indices) {
-            total += abs(a[i] - b[i])
-        }
-        return total.toDouble() / a.size.toDouble()
     }
 }

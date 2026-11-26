@@ -28,6 +28,9 @@ interface ReelDao {
     @Query("SELECT * FROM reels ORDER BY created_at DESC")
     suspend fun getAllReelsOnce(): List<ReelEntity>
 
+    @Query("SELECT shortcode FROM reels")
+    suspend fun getAllShortcodes(): List<String>
+
     @Query("SELECT * FROM reels WHERE shortcode = :shortcode LIMIT 1")
     suspend fun getReelByShortcode(shortcode: String): ReelEntity?
 

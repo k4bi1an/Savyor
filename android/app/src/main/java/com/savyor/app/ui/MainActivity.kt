@@ -7,6 +7,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -16,24 +17,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.*
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -45,16 +32,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.savyor.app.ui.components.SavyorMiniEmblem
-import com.savyor.app.ui.theme.SavyorSansFamily
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import com.savyor.app.data.local.EncryptedSettingsManager
+import com.savyor.app.ui.components.SavyorMiniEmblem
 import com.savyor.app.ui.navigation.Screen
 import com.savyor.app.ui.screens.categories.ManageCategoriesScreen
 import com.savyor.app.ui.screens.categories.ManageCategoriesViewModel
@@ -62,12 +46,15 @@ import com.savyor.app.ui.screens.detail.ReelDetailScreen
 import com.savyor.app.ui.screens.detail.ReelDetailViewModel
 import com.savyor.app.ui.screens.library.LibraryScreen
 import com.savyor.app.ui.screens.library.LibraryViewModel
+import com.savyor.app.ui.screens.onboarding.OnboardingScreen
 import com.savyor.app.ui.screens.settings.SettingsScreen
 import com.savyor.app.ui.screens.settings.SettingsViewModel
 import com.savyor.app.ui.theme.LocalSavyorColors
 import com.savyor.app.ui.theme.SavyorAppTheme
+import com.savyor.app.ui.theme.SavyorDisplayFamily
 import com.savyor.app.ui.theme.SavyorThemeMode
 import com.savyor.app.ui.theme.SavyorThemeState
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
 
@@ -86,15 +73,17 @@ class MainActivity : ComponentActivity() {
         val savedThemeMode = SavyorThemeMode.fromString(EncryptedSettingsManager(this).themeMode)
         SavyorThemeState.setThemeMode(savedThemeMode)
         val isDark = when (savedThemeMode) {
-            SavyorThemeMode.OBSIDIAN -> true
-            SavyorThemeMode.PORCELAIN -> false
+            SavyorThemeMode.DARK -> true
+            SavyorThemeMode.LIGHT -> false
             SavyorThemeMode.SYSTEM -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
         }
-        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if (isDark) 0xFF0B0B0D.toInt() else 0xFFF6F6F8.toInt()))
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if (isDark) 0xFF0D0D0F.toInt() else 0xFFFAFAFA.toInt()))
         targetRouteState.value = intent.getStringExtra("navigate_to")
 
         setContent {
             val themeMode by SavyorThemeState.themeMode.collectAsState()
+            val showOnboarding by libraryViewModel.showOnboarding.collectAsState()
+
             SavyorAppTheme(themeMode = themeMode) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
@@ -128,71 +117,85 @@ class MainActivity : ComponentActivity() {
                         }
 
                         NavHost(
-                        navController = navController,
-                        startDestination = Screen.Library.route,
-                        enterTransition = {
-                            fadeIn(animationSpec = tween(240)) +
-                                slideInHorizontally(animationSpec = tween(240)) { it / 10 }
-                        },
-                        exitTransition = {
-                            fadeOut(animationSpec = tween(240)) +
-                                slideOutHorizontally(animationSpec = tween(240)) { -it / 16 }
-                        },
-                        popEnterTransition = {
-                            fadeIn(animationSpec = tween(240)) +
-                                slideInHorizontally(animationSpec = tween(240)) { -it / 16 }
-                        },
-                        popExitTransition = {
-                            fadeOut(animationSpec = tween(240)) +
-                                slideOutHorizontally(animationSpec = tween(240)) { it / 10 }
-                        }
-                    ) {
-                        composable(Screen.Library.route) {
-                            LibraryScreen(
-                                viewModel = libraryViewModel,
-                                onNavigateToDetail = { shortcode ->
-                                    navController.navigate(Screen.Detail.createRoute(shortcode))
-                                },
-                                onNavigateToSettings = {
-                                    navController.navigate(Screen.Settings.route)
-                                },
-                                onNavigateToManageCategories = {
-                                    navController.navigate(Screen.ManageCategories.route)
-                                }
-                            )
-                        }
-
-                        composable(Screen.Settings.route) {
-                            SettingsScreen(
-                                viewModel = settingsViewModel,
-                                onNavigateBack = { navController.popBackStack() },
-                                onNavigateToManageCategories = {
-                                    navController.navigate(Screen.ManageCategories.route)
-                                }
-                            )
-                        }
-
-                        composable(Screen.ManageCategories.route) {
-                            ManageCategoriesScreen(
-                                viewModel = categoriesViewModel,
-                                onNavigateBack = { navController.popBackStack() }
-                            )
-                        }
-
-                        composable(
-                            route = Screen.Detail.route,
-                            arguments = listOf(navArgument("shortcode") { type = NavType.StringType })
-                        ) { backStackEntry ->
-                            val shortcode = backStackEntry.arguments?.getString("shortcode") ?: ""
-                            val detailViewModel = remember(shortcode) {
-                                ReelDetailViewModel(application, shortcode)
+                            navController = navController,
+                            startDestination = Screen.Library.route,
+                            enterTransition = {
+                                fadeIn(animationSpec = tween(220)) +
+                                    slideInHorizontally(animationSpec = tween(220)) { it / 10 }
+                            },
+                            exitTransition = {
+                                fadeOut(animationSpec = tween(220)) +
+                                    slideOutHorizontally(animationSpec = tween(220)) { -it / 16 }
+                            },
+                            popEnterTransition = {
+                                fadeIn(animationSpec = tween(220)) +
+                                    slideInHorizontally(animationSpec = tween(220)) { -it / 16 }
+                            },
+                            popExitTransition = {
+                                fadeOut(animationSpec = tween(220)) +
+                                    slideOutHorizontally(animationSpec = tween(220)) { it / 10 }
                             }
-                            ReelDetailScreen(
-                                viewModel = detailViewModel,
-                                onNavigateBack = { navController.popBackStack() }
+                        ) {
+                            composable(Screen.Library.route) {
+                                LibraryScreen(
+                                    viewModel = libraryViewModel,
+                                    onNavigateToDetail = { shortcode ->
+                                        navController.navigate(Screen.Detail.createRoute(shortcode))
+                                    },
+                                    onNavigateToSettings = {
+                                        navController.navigate(Screen.Settings.route)
+                                    },
+                                    onNavigateToManageCategories = {
+                                        navController.navigate(Screen.ManageCategories.route)
+                                    }
+                                )
+                            }
+
+                            composable(Screen.Settings.route) {
+                                SettingsScreen(
+                                    viewModel = settingsViewModel,
+                                    onNavigateBack = { navController.popBackStack() },
+                                    onNavigateToManageCategories = {
+                                        navController.navigate(Screen.ManageCategories.route)
+                                    },
+                                    onReplayTutorial = {
+                                        libraryViewModel.refreshOnboardingFlag()
+                                        navController.popBackStack(Screen.Library.route, false)
+                                    }
+                                )
+                            }
+
+                            composable(Screen.ManageCategories.route) {
+                                ManageCategoriesScreen(
+                                    viewModel = categoriesViewModel,
+                                    onNavigateBack = { navController.popBackStack() }
+                                )
+                            }
+
+                            composable(
+                                route = Screen.Detail.route,
+                                arguments = listOf(navArgument("shortcode") { type = NavType.StringType })
+                            ) { backStackEntry ->
+                                val shortcode = backStackEntry.arguments?.getString("shortcode") ?: ""
+                                val detailViewModel = remember(shortcode) {
+                                    ReelDetailViewModel(application, shortcode)
+                                }
+                                ReelDetailScreen(
+                                    viewModel = detailViewModel,
+                                    onNavigateBack = { navController.popBackStack() }
+                                )
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = showOnboarding,
+                            enter = fadeIn(tween(220)),
+                            exit = fadeOut(tween(200))
+                        ) {
+                            OnboardingScreen(
+                                onFinished = { libraryViewModel.completeOnboarding() }
                             )
                         }
-                    }
 
                         if (showLaunchReveal) {
                             SavyorLaunchRevealOverlay(
@@ -338,9 +341,9 @@ private fun SavyorLaunchRevealOverlay(onFinished: () -> Unit) {
 
             Text(
                 text = "Savyor",
-                fontFamily = SavyorSansFamily,
-                fontWeight = FontWeight.Bold,
-                fontSize = 24.sp,
+                fontFamily = SavyorDisplayFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 26.sp,
                 letterSpacing = (-0.5).sp,
                 color = colors.inkPrimary,
                 modifier = Modifier

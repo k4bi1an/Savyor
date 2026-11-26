@@ -1,6 +1,8 @@
 package com.savyor.app.data.remote
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.util.Log
 import com.google.gson.JsonParser
 import com.savyor.app.data.local.EncryptedSettingsManager
@@ -12,6 +14,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.TimeUnit
 
@@ -21,7 +24,9 @@ data class ReelDownloadResult(
     val caption: String,
     val durationMs: Long,
     val fileSizeBytes: Long,
-    val creatorUsername: String = ""
+    val creatorUsername: String = "",
+    val imageFiles: List<File> = emptyList(),
+    val isPhotoPost: Boolean = false
 )
 
 interface IReelDownloader {
@@ -38,9 +43,98 @@ interface IReelDownloader {
 class YtDlpEngine(private val context: Context) : IReelDownloader {
 
     companion object {
+        private const val TAG = "YtDlpEngine"
         private val engineMutex = Mutex()
         @Volatile
         private var initialized = false
+
+        const val PROGRESSIVE_FORMAT_FAST = "b[height<=720][ext=mp4]/b[height<=480][ext=mp4]/b[ext=mp4]/b"
+        const val PROGRESSIVE_FORMAT_MOBILE_480P = "b[height<=480][ext=mp4]/b[ext=mp4]/b"
+        private const val CHROME_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"
+
+        fun selectProgressiveFormat(isSlowMobileData: Boolean): String {
+            return if (isSlowMobileData) PROGRESSIVE_FORMAT_MOBILE_480P else PROGRESSIVE_FORMAT_FAST
+        }
+
+        /**
+         * Builds progressive single-file yt-dlp options. Never emits --ffmpeg-location
+         * or split video+audio muxing selectors.
+         */
+        fun buildDownloadOptions(
+            outputTemplate: String,
+            isSlowMobileData: Boolean = false
+        ): List<Pair<String, String?>> {
+            val format = selectProgressiveFormat(isSlowMobileData)
+            return listOf(
+                "--no-playlist" to null,
+                "--write-info-json" to null,
+                "-f" to format,
+                "-o" to outputTemplate,
+                "--socket-timeout" to "25",
+                "--retries" to "3",
+                "--fragment-retries" to "3",
+                "--extractor-retries" to "2",
+                "--add-header" to "User-Agent:$CHROME_UA",
+                "--add-header" to "Accept-Language:en-US,en;q=0.9"
+            )
+        }
+
+        fun isNonFatalFfmpegWarningWithValidOutput(
+            errorMessage: String?,
+            downloadedFile: File?
+        ): Boolean {
+            if (downloadedFile == null || !downloadedFile.exists() || downloadedFile.length() <= 0L) {
+                return false
+            }
+            val msg = errorMessage.orEmpty()
+            return msg.contains("ffmpeg-location", ignoreCase = true) ||
+                msg.contains("WARNING: ffmpeg", ignoreCase = true)
+        }
+
+        fun isPhotoOnlyError(errorMessage: String?): Boolean {
+            val msg = errorMessage.orEmpty().lowercase()
+            return msg.contains("there is no video in this post") ||
+                msg.contains("no video formats found") ||
+                msg.contains("requested format is not available") && msg.contains("image") ||
+                msg.contains("unsupported url") && msg.contains("/p/")
+        }
+
+        fun extractInstagramPostMediaFromHtml(html: String): Triple<List<String>, String, String> {
+            val imageUrls = LinkedHashSet<String>()
+            var caption = ""
+            var creator = ""
+
+            // 1. Check embedded JSON arrays / display_url / edge_sidecar_to_children
+            Regex(""""display_url"\s*:\s*"(https:[^"]+)"""").findAll(html).forEach { m ->
+                val raw = m.groupValues[1].replace("\\u0026", "&").replace("\\/", "/")
+                if (raw.startsWith("http")) imageUrls.add(raw)
+            }
+            Regex(""""image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[\s*\{\s*[^}]*"url"\s*:\s*"(https:[^"]+)"""").findAll(html).forEach { m ->
+                val raw = m.groupValues[1].replace("\\u0026", "&").replace("\\/", "/")
+                if (raw.startsWith("http")) imageUrls.add(raw)
+            }
+
+            // 2. Fallback to og:image meta tag
+            if (imageUrls.isEmpty()) {
+                Regex("""<meta\s+(?:property|name)="og:image"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+                    .findAll(html).forEach { m ->
+                        val raw = m.groupValues[1].replace("&amp;", "&")
+                        if (raw.startsWith("http")) imageUrls.add(raw)
+                    }
+            }
+
+            // 3. Caption / creator from og:description or JSON
+            Regex("""<meta\s+(?:property|name)="og:description"\s+content="([^"]*)"""", RegexOption.IGNORE_CASE)
+                .find(html)?.let { m ->
+                    caption = m.groupValues[1].replace("&amp;", "&").replace("&quot;", "\"")
+                }
+            Regex(""""username"\s*:\s*"([A-Za-z0-9._]+)"""").find(html)?.let { m ->
+                creator = m.groupValues[1]
+            }
+
+            return Triple(imageUrls.toList().take(10), caption, creator)
+        }
     }
 
     suspend fun init() {
@@ -67,11 +161,11 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                 settings.ytDlpLatestVersion = afterVersion
                 settings.ytDlpLastCheckedEpochMs = System.currentTimeMillis()
                 settings.ytDlpUpdateStatus = "UP_TO_DATE"
-                Log.i("YtDlpEngine", "yt-dlp update status: $status, version: $afterVersion")
+                Log.i(TAG, "yt-dlp update status: $status, version: $afterVersion")
                 Pair(status?.name ?: "UNKNOWN", afterVersion)
             } catch (e: Exception) {
                 val err = e.message ?: e.toString()
-                Log.e("YtDlpEngine", "yt-dlp update failed: $err", e)
+                Log.e(TAG, "yt-dlp update failed: $err", e)
                 Pair("ERROR: $err", beforeVersion)
             }
         }
@@ -86,10 +180,6 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
         version
     }
 
-    /**
-     * Checks GitHub latest release tag against installed yt-dlp version,
-     * throttled to once every 6 hours unless [force] is true. Fails silently offline.
-     */
     suspend fun refreshUpdateStatusIfNeeded(force: Boolean = false) = withContext(Dispatchers.IO) {
         val settings = EncryptedSettingsManager(context.applicationContext)
         val sixHoursMs = 6L * 3600L * 1000L
@@ -111,7 +201,7 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                 settings.ytDlpUpdateStatus = "UNKNOWN"
             }
         } catch (e: Exception) {
-            Log.w("YtDlpEngine", "yt-dlp release check failed silently: ${e.message}")
+            Log.w(TAG, "yt-dlp release check failed silently: ${e.message}")
         }
     }
 
@@ -146,10 +236,18 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
         try {
             executeDownload(url, shortcode, onProgress)
         } catch (firstError: Exception) {
+            if (url.contains("/p/", ignoreCase = true) || isPhotoOnlyError(firstError.message)) {
+                val photoResult = runCatching {
+                    downloadPhotoCarouselPost(url, shortcode, onProgress)
+                }.getOrNull()
+                if (photoResult != null) {
+                    return@withContext photoResult
+                }
+            }
             val elapsedSinceCheck = System.currentTimeMillis() - settings.lastYtDlpUpdateCheckMs
             val twelveHoursMs = 12L * 3600L * 1000L
             if (elapsedSinceCheck > twelveHoursMs) {
-                Log.w("YtDlpEngine", "Download failed (${firstError.message}); running self-healing yt-dlp update and retrying once...")
+                Log.w(TAG, "Download failed (${firstError.message}); running self-healing yt-dlp update and retrying once...")
                 onProgress(0f, "Updating downloader engine...")
                 updateEngine()
                 executeDownload(url, shortcode, onProgress)
@@ -157,6 +255,17 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                 throw firstError
             }
         }
+    }
+
+    private fun isSlowMobileData(): Boolean {
+        return runCatching {
+            val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return@runCatching false
+            val network = cm.activeNetwork ?: return@runCatching false
+            val caps = cm.getNetworkCapabilities(network) ?: return@runCatching false
+            val isMetered = !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+            val downstreamKbps = caps.linkDownstreamBandwidthKbps
+            isMetered && (downstreamKbps <= 0 || downstreamKbps < 5000)
+        }.getOrDefault(false)
     }
 
     private fun executeDownload(
@@ -167,6 +276,7 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
         val startTime = System.currentTimeMillis()
         val downloadDir = File(context.cacheDir, "reels_temp").apply { mkdirs() }
         val outputTemplate = File(downloadDir, "$shortcode.%(ext)s").absolutePath
+        val slowMobile = isSlowMobileData()
 
         var creator = ""
         var creatorUsername = ""
@@ -174,31 +284,27 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
 
         onProgress(0f, "Connecting to Instagram...")
 
-        // Download compact single-file MP4 (<= 480p preferred for low-latency Gemini upload, 720p fallback)
-        // along with --write-info-json in a single request to avoid double-hitting Instagram.
         val request = YoutubeDLRequest(url).apply {
-            addOption("--no-playlist")
-            addOption("--write-info-json")
-            addOption("-f", "b[height<=480][ext=mp4]/b[height<=720][ext=mp4]/b[ext=mp4]/b")
-            addOption("-o", outputTemplate)
-            addOption("--socket-timeout", "25")
-            addOption("--retries", "3")
-            addOption("--fragment-retries", "3")
-            addOption("--extractor-retries", "2")
-            addOption("--add-header", "User-Agent:Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36")
-            addOption("--add-header", "Accept-Language:en-US,en;q=0.9")
+            buildDownloadOptions(outputTemplate, slowMobile).forEach { (flag, value) ->
+                if (value != null) addOption(flag, value) else addOption(flag)
+            }
         }
 
-        YoutubeDL.getInstance().execute(request) { progress, etaInSeconds, _ ->
-            if (progress >= 0f) {
-                val pct = progress.coerceIn(0f, 100f)
-                val detail = if (etaInSeconds > 0 && pct < 99f) {
-                    "Downloading video · ${pct.toInt()}% (${etaInSeconds}s)"
-                } else {
-                    "Downloading video · ${pct.toInt()}%"
+        var executionError: Exception? = null
+        try {
+            YoutubeDL.getInstance().execute(request) { progress, etaInSeconds, _ ->
+                if (progress >= 0f) {
+                    val pct = progress.coerceIn(0f, 100f)
+                    val detail = if (etaInSeconds > 0 && pct < 99f) {
+                        "Downloading video · ${pct.toInt()}% (${etaInSeconds}s)"
+                    } else {
+                        "Downloading video · ${pct.toInt()}%"
+                    }
+                    onProgress(pct, detail)
                 }
-                onProgress(pct, detail)
             }
+        } catch (e: Exception) {
+            executionError = e
         }
 
         val infoJsonFile = File(downloadDir, "$shortcode.info.json")
@@ -220,7 +326,7 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                 creator = uploader.ifBlank { creatorUsername }
                 caption = json.get("description")?.asString ?: ""
             } catch (e: Exception) {
-                Log.w("YtDlpEngine", "Failed reading info.json for $shortcode: ${e.message}")
+                Log.w(TAG, "Failed reading info.json for $shortcode: ${e.message}")
             } finally {
                 runCatching { infoJsonFile.delete() }
             }
@@ -234,21 +340,113 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                 !file.name.endsWith(".ytdl")
         } ?: emptyList()
         val videoFile = downloadedFiles.maxByOrNull { it.length() }
-            ?: throw Exception("No video file downloaded for reel")
 
-        val fileSize = videoFile.length()
+        if (executionError != null) {
+            if (isNonFatalFfmpegWarningWithValidOutput(executionError.message, videoFile)) {
+                Log.w(TAG, "Ignoring non-fatal ffmpeg-location warning; valid output exists (${videoFile!!.length()}B)")
+            } else {
+                throw executionError
+            }
+        }
+
+        val resolvedVideo = videoFile ?: throw Exception("No video file downloaded for reel")
+        val fileSize = resolvedVideo.length()
         if (fileSize <= 0L) {
             throw Exception("Downloaded video file is empty (0 bytes)")
         }
-        Log.i("YtDlpEngine", "Downloaded reel $shortcode: size=$fileSize bytes in ${elapsed}ms")
+        Log.i(TAG, "Downloaded reel $shortcode: size=$fileSize bytes in ${elapsed}ms")
 
         return ReelDownloadResult(
-            videoFile = videoFile,
+            videoFile = resolvedVideo,
             creator = creator,
             caption = caption,
             durationMs = elapsed,
             fileSizeBytes = fileSize,
             creatorUsername = creatorUsername
+        )
+    }
+
+    private fun downloadPhotoCarouselPost(
+        url: String,
+        shortcode: String,
+        onProgress: (Float, String) -> Unit
+    ): ReelDownloadResult? {
+        val startTime = System.currentTimeMillis()
+        val downloadDir = File(context.cacheDir, "reels_temp").apply { mkdirs() }
+        val http = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(25, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+
+        onProgress(15f, "Fetching post media...")
+
+        val candidateUrls = listOf(
+            url,
+            "https://www.instagram.com/p/$shortcode/embed/captioned/"
+        )
+
+        var imageUrls = emptyList<String>()
+        var caption = ""
+        var creator = ""
+
+        for (target in candidateUrls) {
+            val req = Request.Builder()
+                .url(target)
+                .header("User-Agent", CHROME_UA)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .get()
+                .build()
+            val html = runCatching {
+                http.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) resp.body?.string().orEmpty() else ""
+                }
+            }.getOrDefault("")
+            if (html.isNotBlank()) {
+                val (imgs, cap, cr) = extractInstagramPostMediaFromHtml(html)
+                if (imgs.isNotEmpty()) {
+                    imageUrls = imgs
+                    if (caption.isBlank()) caption = cap
+                    if (creator.isBlank()) creator = cr
+                    break
+                }
+            }
+        }
+
+        if (imageUrls.isEmpty()) return null
+
+        val downloadedImages = mutableListOf<File>()
+        imageUrls.forEachIndexed { idx, imgUrl ->
+            val imgFile = File(downloadDir, "${shortcode}_slide_$idx.jpg")
+            runCatching {
+                val req = Request.Builder().url(imgUrl).header("User-Agent", CHROME_UA).get().build()
+                http.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bytes = resp.body?.bytes()
+                        if (bytes != null && bytes.isNotEmpty()) {
+                            imgFile.writeBytes(bytes)
+                            downloadedImages.add(imgFile)
+                        }
+                    }
+                }
+            }
+            val pct = 20f + ((idx + 1).toFloat() / imageUrls.size.toFloat()) * 75f
+            onProgress(pct, "Downloading image ${idx + 1}/${imageUrls.size}...")
+        }
+
+        if (downloadedImages.isEmpty()) return null
+
+        val elapsed = System.currentTimeMillis() - startTime
+        val totalBytes = downloadedImages.sumOf { it.length() }
+        return ReelDownloadResult(
+            videoFile = downloadedImages.first(),
+            creator = creator,
+            caption = caption,
+            durationMs = elapsed,
+            fileSizeBytes = totalBytes,
+            creatorUsername = creator,
+            imageFiles = downloadedImages,
+            isPhotoPost = true
         )
     }
 }

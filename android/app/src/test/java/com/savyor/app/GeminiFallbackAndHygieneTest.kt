@@ -1,6 +1,7 @@
 package com.savyor.app
 
 import com.savyor.app.data.remote.GeminiFilesClient
+import com.savyor.app.data.remote.GeminiModelOption
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -38,19 +39,33 @@ class GeminiFallbackAndHygieneTest {
     """.trimIndent()
 
     @Test
+    fun testGemini4HydrogenCompletelyRemoved() {
+        assertEquals("gemini-3.8-flash", GeminiFilesClient.MODEL_NAME)
+        assertEquals(
+            listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"),
+            GeminiFilesClient.FALLBACK_CHAIN
+        )
+        assertFalse(GeminiFilesClient.FALLBACK_CHAIN.contains("gemini-4-hydrogen"))
+        assertFalse(GeminiModelOption.entries.any { it.modeKey == "gemini-4-hydrogen" })
+        assertEquals(GeminiModelOption.AUTO, GeminiModelOption.fromModeKey("gemini-4-hydrogen"))
+        assertEquals(
+            listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"),
+            GeminiFilesClient.resolveModelChain("AUTO")
+        )
+    }
+
+    @Test
     fun testRequestPayloadHygieneAcrossModels() {
         val client = GeminiFilesClient()
 
-        // Primary & fallback 1: gemini-4-hydrogen & gemini-3.8-flash -> thinkingLevel="low", maxOutputTokens=65536
-        listOf("gemini-4-hydrogen", "gemini-3.8-flash").forEach { model ->
-            val payload = client.buildGenerateContentPayload(model, "https://files/abc", "prompt")
-            assertFalse("Must not send deprecated thinkingBudget on $model", payload.contains("thinkingBudget"))
-            assertFalse("Must not send minimal thinkingLevel on $model", payload.contains("minimal"))
-            assertTrue("Must set thinkingLevel low on $model", payload.contains("\"thinkingLevel\":\"low\""))
-            assertTrue("Must set high maxOutputTokens (65536) on $model", payload.contains("\"maxOutputTokens\":65536"))
-        }
+        // Primary: gemini-3.8-flash -> thinkingLevel="low", maxOutputTokens=65536
+        val payload38 = client.buildGenerateContentPayload("gemini-3.8-flash", "https://files/abc", "prompt")
+        assertFalse("Must not send deprecated thinkingBudget", payload38.contains("thinkingBudget"))
+        assertFalse("Must not send minimal thinkingLevel", payload38.contains("minimal"))
+        assertTrue("Must set thinkingLevel low on gemini-3.8-flash", payload38.contains("\"thinkingLevel\":\"low\""))
+        assertTrue("Must set high maxOutputTokens (65536)", payload38.contains("\"maxOutputTokens\":65536"))
 
-        // Fallback 2 & 3: gemini-3.5-flash-lite & gemini-3.6-flash -> omit thinkingConfig
+        // Fallbacks: gemini-3.5-flash-lite & gemini-3.6-flash -> omit thinkingConfig
         listOf("gemini-3.5-flash-lite", "gemini-3.6-flash").forEach { model ->
             val payload = client.buildGenerateContentPayload(model, "https://files/abc", "prompt")
             assertFalse("Must not send thinkingConfig on $model", payload.contains("thinkingConfig"))
@@ -137,9 +152,8 @@ class GeminiFallbackAndHygieneTest {
                     val model = url.substringAfter("/models/").substringBefore(":generateContent")
                     attemptedModels.add(model)
                     when (model) {
-                        "gemini-4-hydrogen" -> jsonResponse(429, """{"error": {"message": "Rate limit exceeded"}}""")
-                        "gemini-3.8-flash" -> jsonResponse(503, """{"error": {"message": "Service unavailable"}}""")
-                        "gemini-3.5-flash-lite" -> jsonResponse(200, """{"candidates": [{"finishReason": "MAX_TOKENS", "content": {"parts": [{"text": "{truncated"}]}}]}""")
+                        "gemini-3.8-flash" -> jsonResponse(429, """{"error": {"message": "Rate limit exceeded"}}""")
+                        "gemini-3.5-flash-lite" -> jsonResponse(503, """{"error": {"message": "Service unavailable"}}""")
                         "gemini-3.6-flash" -> jsonResponse(200, """{"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": $escapedJson}]}}]}""")
                         else -> jsonResponse(404, """{"error": {"message": "Unknown model"}}""")
                     }
@@ -162,7 +176,7 @@ class GeminiFallbackAndHygieneTest {
         assertEquals(1, uploadChunkCount)
         assertEquals(1, deleteCount)
         assertEquals(
-            listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"),
+            listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-3.6-flash"),
             attemptedModels
         )
         assertEquals("gemini-3.6-flash", result.modelUsed)
@@ -170,7 +184,7 @@ class GeminiFallbackAndHygieneTest {
     }
 
     @Test
-    fun testAutoConnectionTestFallsBackOn503ToFlash() = runBlocking {
+    fun testAutoConnectionTestFallsBackOn503ToFlashLite() = runBlocking {
         val attemptedModels = mutableListOf<String>()
         val interceptor = Interceptor { chain ->
             val req = chain.request()
@@ -179,8 +193,8 @@ class GeminiFallbackAndHygieneTest {
             attemptedModels.add(model)
 
             val (code, body) = when (model) {
-                "gemini-4-hydrogen" -> 503 to """{"error": {"message": "This model is currently experiencing high demand."}}"""
-                "gemini-3.8-flash" -> 200 to """{"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "OK"}]}}]}"""
+                "gemini-3.8-flash" -> 503 to """{"error": {"message": "This model is currently experiencing high demand."}}"""
+                "gemini-3.5-flash-lite" -> 200 to """{"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "OK"}]}}]}"""
                 else -> 404 to """{"error": {"message": "Not found"}}"""
             }
 
@@ -197,8 +211,8 @@ class GeminiFallbackAndHygieneTest {
         val result = client.testConnection(apiKey = "test-key", modelMode = "AUTO")
 
         assertTrue("AUTO testConnection must succeed via fallback", result.isSuccess)
-        assertEquals("Connected via fallback (gemini-3.8-flash)", result.getOrNull())
-        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.8-flash"), attemptedModels)
+        assertEquals("Connected via fallback (gemini-3.5-flash-lite)", result.getOrNull())
+        assertEquals(listOf("gemini-3.8-flash", "gemini-3.5-flash-lite"), attemptedModels)
     }
 
     @Test
@@ -222,7 +236,7 @@ class GeminiFallbackAndHygieneTest {
         val result = client.testConnection(apiKey = "bad-key", modelMode = "AUTO")
 
         assertTrue("Invalid key must fail", result.isFailure)
-        assertEquals(listOf("gemini-4-hydrogen"), attemptedModels)
+        assertEquals(listOf("gemini-3.8-flash"), attemptedModels)
     }
 
     @Test

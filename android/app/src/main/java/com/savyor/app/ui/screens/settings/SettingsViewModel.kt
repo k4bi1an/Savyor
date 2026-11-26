@@ -9,24 +9,20 @@ import com.google.gson.GsonBuilder
 import com.savyor.app.BuildConfig
 import com.savyor.app.data.local.BackupRestoreManager
 import com.savyor.app.data.local.EncryptedSettingsManager
+import com.savyor.app.data.local.QuotaSnapshot
+import com.savyor.app.data.local.QuotaTracker
 import com.savyor.app.data.local.SavyorDatabase
-import com.savyor.app.data.remote.AppInstallLaunchResult
-import com.savyor.app.data.remote.AppUpdateCheckResult
-import com.savyor.app.data.remote.AppUpdateInfo
-import com.savyor.app.data.remote.AppUpdateManager
-import com.savyor.app.data.remote.GeminiFilesClient
-import com.savyor.app.data.remote.GeminiModelOption
-import com.savyor.app.data.remote.YtDlpEngine
+import com.savyor.app.data.local.SnapshotCacheManager
+import com.savyor.app.data.local.entity.CategoryEntity
+import com.savyor.app.data.remote.*
 import com.savyor.app.ui.theme.SavyorThemeMode
 import com.savyor.app.ui.theme.SavyorThemeState
+import com.savyor.app.work.BulkImportState
+import com.savyor.app.work.BulkImportStatus
+import com.savyor.app.work.BulkImportWorker
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -34,15 +30,17 @@ import java.io.File
 data class StorageStats(
     val dbSizeBytes: Long = 0L,
     val snapshotsSizeBytes: Long = 0L,
-    val videoSizeBytes: Long = 0L // Guaranteed 0 MB
+    val videoSizeBytes: Long = 0L
 )
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settings = EncryptedSettingsManager(application)
-    private val geminiClient = GeminiFilesClient()
+    private val quotaTracker = QuotaTracker(application)
+    private val geminiClient = GeminiFilesClient(quotaTracker = quotaTracker)
     private val ytEngine = YtDlpEngine(application)
     private val appUpdateManager = AppUpdateManager()
+    private val db = SavyorDatabase.getInstance(application)
 
     private val _maskedApiKey = MutableStateFlow(settings.getMaskedApiKey())
     val maskedApiKey: StateFlow<String> = _maskedApiKey.asStateFlow()
@@ -52,6 +50,15 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val _autoUpdateYtDlp = MutableStateFlow(settings.autoUpdateYtDlp)
     val autoUpdateYtDlp: StateFlow<Boolean> = _autoUpdateYtDlp.asStateFlow()
+
+    private val _showUseWhenCues = MutableStateFlow(settings.showUseWhenCues)
+    val showUseWhenCues: StateFlow<Boolean> = _showUseWhenCues.asStateFlow()
+
+    private val _shareAnonymousDiagnostics = MutableStateFlow(settings.shareAnonymousDiagnostics)
+    val shareAnonymousDiagnostics: StateFlow<Boolean> = _shareAnonymousDiagnostics.asStateFlow()
+
+    private val _quotaSnapshot = MutableStateFlow(quotaTracker.getSnapshot())
+    val quotaSnapshot: StateFlow<QuotaSnapshot> = _quotaSnapshot.asStateFlow()
 
     private val _ytDlpVersion = MutableStateFlow(settings.ytDlpInstalledVersion.ifBlank { "Checking..." })
     val ytDlpVersion: StateFlow<String> = _ytDlpVersion.asStateFlow()
@@ -70,6 +77,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val _isExportingTelemetry = MutableStateFlow(false)
     val isExportingTelemetry: StateFlow<Boolean> = _isExportingTelemetry.asStateFlow()
+
+    private val _isExportingVideos = MutableStateFlow(false)
+    val isExportingVideos: StateFlow<Boolean> = _isExportingVideos.asStateFlow()
+
+    private val _videoExportProgressText = MutableStateFlow("")
+    val videoExportProgressText: StateFlow<String> = _videoExportProgressText.asStateFlow()
 
     private val _connectionTestStatus = MutableStateFlow<String?>(null)
     val connectionTestStatus: StateFlow<String?> = _connectionTestStatus.asStateFlow()
@@ -112,10 +125,23 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _downloadedApkFile = MutableStateFlow<File?>(null)
     val downloadedApkFile: StateFlow<File?> = _downloadedApkFile.asStateFlow()
 
+    val categories: StateFlow<List<CategoryEntity>> = db.categoryDao().getAllCategories()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _discoveredImportItems = MutableStateFlow<List<DiscoveredInstagramItem>>(emptyList())
+    val discoveredImportItems: StateFlow<List<DiscoveredInstagramItem>> = _discoveredImportItems.asStateFlow()
+
+    val bulkImportStatus: StateFlow<BulkImportStatus> = BulkImportState.status
+
     init {
         refreshEngineVersion()
         calculateStorage()
+        refreshQuota()
         checkForAppUpdate(force = false)
+    }
+
+    fun refreshQuota() {
+        _quotaSnapshot.value = quotaTracker.getSnapshot()
     }
 
     fun checkForAppUpdate(force: Boolean = true) {
@@ -156,9 +182,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         val existing = _downloadedApkFile.value
         val app = getApplication<Application>()
         if (existing != null && existing.exists()) {
-            viewModelScope.launch {
-                handleInstallLaunch(app, existing)
-            }
+            viewModelScope.launch { handleInstallLaunch(app, existing) }
             return
         }
         if (_appUpdateStatus.value == "DOWNLOADING") return
@@ -222,9 +246,18 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _isWifiOnly.value = enabled
     }
 
-    fun setAutoUpdateYtDlp(enabled: Boolean) {
-        settings.autoUpdateYtDlp = enabled
-        _autoUpdateYtDlp.value = enabled
+    fun setShowUseWhenCues(enabled: Boolean) {
+        settings.showUseWhenCues = enabled
+        _showUseWhenCues.value = enabled
+    }
+
+    fun setShareAnonymousDiagnostics(enabled: Boolean) {
+        settings.shareAnonymousDiagnostics = enabled
+        _shareAnonymousDiagnostics.value = enabled
+    }
+
+    fun resetOnboardingForReplay() {
+        settings.hasCompletedOnboarding = false
     }
 
     fun setThemeMode(mode: SavyorThemeMode) {
@@ -288,7 +321,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             try {
                 val count = withContext(Dispatchers.IO) {
                     val app = getApplication<Application>()
-                    val reels = SavyorDatabase.getInstance(app).reelDao().getAllReelsOnce()
+                    val reels = db.reelDao().getAllReelsOnce()
                     val timedReels = reels.filter { it.totalProcessingDurationMs != null }
 
                     val avgTotalMs = timedReels.mapNotNull { it.totalProcessingDurationMs }.average().takeIf { !it.isNaN() }?.toLong() ?: 0L
@@ -371,6 +404,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     onSuccess = { it },
                     onFailure = { "Failed: ${it.message}" }
                 )
+                refreshQuota()
             } finally {
                 _isTestingConnection.value = false
             }
@@ -390,7 +424,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     snapshotsDir.walkTopDown().forEach { if (it.isFile) snapshotsSize += it.length() }
                 }
 
-                // Check cache reels temp (should always be 0 bytes)
                 val tempDir = File(app.cacheDir, "reels_temp")
                 var tempSize = 0L
                 if (tempDir.exists()) {
@@ -407,24 +440,27 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    /**
+     * Deletes ONLY key-moment snapshot frames while strictly preserving all thumb.webp cover thumbnails.
+     */
     fun clearSnapshots() {
         viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                val snapshotsDir = File(getApplication<Application>().filesDir, "snapshots")
-                if (snapshotsDir.exists()) {
-                    snapshotsDir.deleteRecursively()
-                    snapshotsDir.mkdirs()
-                }
+            val deleted = withContext(Dispatchers.IO) {
+                SnapshotCacheManager.clearMomentSnapshotsPreservingCovers(getApplication<Application>().filesDir)
             }
             calculateStorage()
+            _backupRestoreMessage.emit(
+                if (deleted > 0) "Cleared $deleted moment snapshots (cover thumbnails kept)"
+                else "No moment snapshots to clear (cover thumbnails kept)"
+            )
         }
     }
 
-    fun exportBackup(uri: Uri) {
+    fun exportBackup(uri: Uri, includeSnapshots: Boolean = true) {
         if (_isBackingUp.value) return
         _isBackingUp.value = true
         viewModelScope.launch {
-            val res = BackupRestoreManager.exportBackup(getApplication(), uri)
+            val res = BackupRestoreManager.exportBackup(getApplication(), uri, includeSnapshots = includeSnapshots)
             _isBackingUp.value = false
             res.fold(
                 onSuccess = { stats ->
@@ -432,7 +468,8 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     settings.lastBackupMs = now
                     _lastBackupMs.value = now
                     val mb = "%.2f".format(stats.fileSizeBytes.toDouble() / (1024 * 1024))
-                    _backupRestoreMessage.emit("Backup created ($mb MB, ${stats.snapshotCount} snapshots)")
+                    val modeLabel = if (includeSnapshots) "Full backup" else "Notes-only backup"
+                    _backupRestoreMessage.emit("$modeLabel created ($mb MB, ${stats.snapshotCount} snapshots)")
                 },
                 onFailure = { err ->
                     _backupRestoreMessage.emit("Backup failed: ${err.message}")
@@ -456,6 +493,93 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                     _backupRestoreMessage.emit("Restore failed: ${err.message}")
                 }
             )
+        }
+    }
+
+    fun exportCompressedVideos(uri: Uri, favoritesOnly: Boolean, categoryName: String?) {
+        if (_isExportingVideos.value) return
+        _isExportingVideos.value = true
+        _videoExportProgressText.value = "Preparing video export..."
+        viewModelScope.launch {
+            val res = VideoExportManager.exportCompressedVideos(
+                context = getApplication(),
+                destUri = uri,
+                favoritesOnly = favoritesOnly,
+                categoryName = categoryName
+            ) { idx, total, title ->
+                _videoExportProgressText.value = "Compressing $idx/$total: $title"
+            }
+            _isExportingVideos.value = false
+            _videoExportProgressText.value = ""
+            res.fold(
+                onSuccess = { summary ->
+                    val mb = "%.1f".format(summary.archiveBytes.toDouble() / (1024 * 1024))
+                    _backupRestoreMessage.emit("Exported ${summary.exportedCount} videos ($mb MB)")
+                },
+                onFailure = { err ->
+                    _backupRestoreMessage.emit("Video export failed: ${err.message}")
+                }
+            )
+        }
+    }
+
+    fun discoverBulkImportFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                val existing = db.reelDao().getAllShortcodes().toSet()
+                val name = uri.toString().lowercase()
+                app.contentResolver.openInputStream(uri)?.use { stream ->
+                    when {
+                        name.endsWith(".zip") -> InstagramExportParser.parseFromZipStream(stream, existing)
+                        name.endsWith(".json") -> InstagramExportParser.parseSavedPostsJson(stream.readBytes().toString(Charsets.UTF_8), existing)
+                        name.endsWith(".html") || name.endsWith(".htm") -> InstagramExportParser.parseSavedPostsHtml(stream.readBytes().toString(Charsets.UTF_8), existing)
+                        else -> {
+                            val bytes = stream.readBytes()
+                            if (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
+                                InstagramExportParser.parseFromZipStream(bytes.inputStream(), existing)
+                            } else {
+                                val text = bytes.toString(Charsets.UTF_8)
+                                if (text.trimStart().startsWith("{") || text.trimStart().startsWith("[")) {
+                                    InstagramExportParser.parseSavedPostsJson(text, existing)
+                                } else {
+                                    InstagramExportParser.parseSavedPostsHtml(text, existing)
+                                }
+                            }
+                        }
+                    }
+                }.orEmpty()
+            }
+            _discoveredImportItems.value = items
+            if (items.isEmpty()) {
+                _backupRestoreMessage.emit("No Instagram reel or post links found in file")
+            }
+        }
+    }
+
+    fun discoverBulkImportFromText(rawText: String) {
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                val existing = db.reelDao().getAllShortcodes().toSet()
+                InstagramExportParser.parseMultiUrlText(rawText, existing)
+            }
+            _discoveredImportItems.value = items
+            if (items.isEmpty()) {
+                _backupRestoreMessage.emit("No valid Instagram links found")
+            }
+        }
+    }
+
+    fun clearDiscoveredImportItems() {
+        _discoveredImportItems.value = emptyList()
+    }
+
+    fun startBulkImport(selectedUrls: List<String>) {
+        if (selectedUrls.isEmpty()) return
+        BulkImportWorker.enqueueSequential(getApplication(), selectedUrls)
+        _discoveredImportItems.value = emptyList()
+        viewModelScope.launch {
+            _backupRestoreMessage.emit("Queued ${selectedUrls.size} items sequentially on Wi-Fi")
         }
     }
 }

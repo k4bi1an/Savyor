@@ -3,6 +3,7 @@ package com.savyor.app.ui.screens.detail
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.savyor.app.data.local.EncryptedSettingsManager
 import com.savyor.app.data.local.SavyorDatabase
 import com.savyor.app.data.local.entity.CategoryCorrectionEntity
 import com.savyor.app.data.local.entity.CategoryEntity
@@ -21,12 +22,20 @@ class ReelDetailViewModel(
     private val reelDao = db.reelDao()
     private val categoryDao = db.categoryDao()
     private val correctionDao = db.categoryCorrectionDao()
+    private val settings = EncryptedSettingsManager(application)
 
     val reel: StateFlow<ReelEntity?> = reelDao.getReelByShortcodeFlow(shortcode)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
     val categories: StateFlow<List<CategoryEntity>> = categoryDao.getAllCategories()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _showUseWhenCues = MutableStateFlow(settings.showUseWhenCues)
+    val showUseWhenCues: StateFlow<Boolean> = _showUseWhenCues.asStateFlow()
+
+    fun refreshPreferences() {
+        _showUseWhenCues.value = settings.showUseWhenCues
+    }
 
     fun updateStatus(newStatus: String) {
         viewModelScope.launch {
@@ -59,7 +68,6 @@ class ReelDetailViewModel(
         viewModelScope.launch {
             val current = reel.value ?: return@launch
             if (current.category != newCategory) {
-                // Record correction for few-shot prompt adaptation
                 correctionDao.insertCorrection(
                     CategoryCorrectionEntity(
                         reelShortcode = shortcode,
@@ -75,7 +83,6 @@ class ReelDetailViewModel(
 
     fun deleteReel(onDeleted: () -> Unit) {
         viewModelScope.launch {
-            // Delete snapshot files
             val snapshotDir = File(getApplication<Application>().filesDir, "snapshots/$shortcode")
             if (snapshotDir.exists()) {
                 snapshotDir.deleteRecursively()

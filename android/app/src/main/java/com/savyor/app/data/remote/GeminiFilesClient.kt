@@ -1,5 +1,6 @@
 package com.savyor.app.data.remote
 
+import android.util.Base64
 import android.util.Log
 import androidx.annotation.Keep
 import com.google.gson.Gson
@@ -8,6 +9,7 @@ import com.google.gson.JsonDeserializer
 import com.google.gson.JsonParser
 import com.google.gson.JsonSyntaxException
 import com.google.gson.annotations.SerializedName
+import com.savyor.app.data.local.QuotaTracker
 import com.savyor.app.domain.model.GeminiReelAnalysis
 import com.savyor.app.domain.model.KeyMomentAnalysis
 import com.savyor.app.domain.model.StructuredContent
@@ -44,18 +46,26 @@ data class GeminiCandidate(
 )
 
 @Keep
+data class GeminiUsageMetadata(
+    @SerializedName("promptTokenCount") val promptTokenCount: Long? = null,
+    @SerializedName("candidatesTokenCount") val candidatesTokenCount: Long? = null,
+    @SerializedName("totalTokenCount") val totalTokenCount: Long? = null
+)
+
+@Keep
 data class GeminiApiResponse(
-    @SerializedName("candidates") val candidates: List<GeminiCandidate>? = null
+    @SerializedName("candidates") val candidates: List<GeminiCandidate>? = null,
+    @SerializedName("usageMetadata") val usageMetadata: GeminiUsageMetadata? = null
 )
 
 enum class GeminiModelOption(val modeKey: String, val displayName: String, val pingModelId: String) {
-    AUTO("AUTO", "Auto (Recommended)", "gemini-4-hydrogen"),
-    GEMINI_4_HYDROGEN("gemini-4-hydrogen", "Gemini 4 Hydrogen", "gemini-4-hydrogen"),
+    AUTO("AUTO", "Auto (Recommended)", "gemini-3.8-flash"),
     GEMINI_3_8_FLASH("gemini-3.8-flash", "Gemini 3.8 Flash", "gemini-3.8-flash"),
     GEMINI_3_5_FLASH_LITE("gemini-3.5-flash-lite", "Gemini 3.5 Flash-Lite", "gemini-3.5-flash-lite");
 
     companion object {
         fun fromModeKey(key: String?): GeminiModelOption {
+            if (key.equals("gemini-4-hydrogen", ignoreCase = true)) return AUTO
             return entries.firstOrNull { it.modeKey.equals(key, ignoreCase = true) } ?: AUTO
         }
     }
@@ -83,6 +93,14 @@ interface IGeminiClient {
         onProgress: (stage: String, progressPct: Float, detail: String) -> Unit
     ): GeminiReelAnalysis = analyzeReel(apiKey, videoFile, prompt, modelMode)
 
+    suspend fun analyzePhotoPost(
+        apiKey: String,
+        imageFiles: List<File>,
+        prompt: String,
+        modelMode: String = "AUTO",
+        onProgress: (stage: String, progressPct: Float, detail: String) -> Unit = { _, _, _ -> }
+    ): GeminiReelAnalysis = analyzeReel(apiKey, imageFiles.first(), prompt, modelMode, onProgress)
+
     suspend fun testConnection(apiKey: String): Result<String>
 
     suspend fun testConnection(apiKey: String, modelMode: String): Result<String> = testConnection(apiKey)
@@ -94,13 +112,14 @@ class GeminiFilesClient(
         .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .build(),
-    private val gson: Gson = Gson()
+    private val gson: Gson = Gson(),
+    private val quotaTracker: QuotaTracker? = null
 ) : IGeminiClient {
 
     companion object {
         private const val TAG = "GeminiClient"
         private const val BASE_URL = "https://generativelanguage.googleapis.com"
-        const val MODEL_NAME = "gemini-4-hydrogen"
+        const val MODEL_NAME = "gemini-3.8-flash"
         private const val CHUNK_SIZE = 8 * 1024 * 1024 // 8 MB required chunk granularity
         private const val MAX_OUTPUT_TOKENS = 65536
 
@@ -117,20 +136,22 @@ class GeminiFilesClient(
         }
 
         val FALLBACK_CHAIN = listOf(
-            "gemini-4-hydrogen",
             "gemini-3.8-flash",
             "gemini-3.5-flash-lite",
             "gemini-3.6-flash"
         )
 
         private val THINKING_LOW_MODELS = setOf(
-            "gemini-4-hydrogen",
             "gemini-3.8-flash"
         )
 
         fun resolveModelChain(modelMode: String?): List<String> {
             val trimmed = modelMode?.trim().orEmpty()
-            return if (trimmed.isBlank() || trimmed.equals("AUTO", ignoreCase = true)) {
+            return if (
+                trimmed.isBlank() ||
+                trimmed.equals("AUTO", ignoreCase = true) ||
+                trimmed.equals("gemini-4-hydrogen", ignoreCase = true)
+            ) {
                 FALLBACK_CHAIN
             } else {
                 listOf(trimmed)
@@ -226,6 +247,7 @@ class GeminiFilesClient(
                 pingClient.newCall(request).execute().use { response ->
                     val body = response.body?.string().orEmpty()
                     if (response.isSuccessful) {
+                        recordUsageIfPresent(body)
                         val msg = if (modelMode.equals("AUTO", ignoreCase = true) && index > 0) {
                             "Connected via fallback ($modelId)"
                         } else {
@@ -233,6 +255,9 @@ class GeminiFilesClient(
                         }
                         return@withContext Result.success(msg)
                     } else {
+                        if (response.code == 429) {
+                            quotaTracker?.recordRateLimit429()
+                        }
                         val err = extractConciseApiError(body, response.code)
                         throw GeminiApiException(response.code, "HTTP ${response.code} ($modelId): $err")
                     }
@@ -286,7 +311,7 @@ class GeminiFilesClient(
             onProgress("UPLOADING", 0f, "Starting upload...")
             val fileResource = try {
                 executeWithRetry("Upload") {
-                    uploadVideoResumable(apiKey, videoFile) { pct ->
+                    uploadFileResumable(apiKey, videoFile, "video/mp4") { pct ->
                         onProgress("UPLOADING", pct * 0.85f, "Uploading video · ${pct.toInt()}%")
                     }
                 }
@@ -313,11 +338,7 @@ class GeminiFilesClient(
                     val label = GeminiModelOption.fromModeKey(modelId).let {
                         if (it == GeminiModelOption.AUTO) modelId else it.displayName
                     }
-                    val detailMsg = if (index == 0) {
-                        "Analyzing with $label..."
-                    } else {
-                        "Switching to $label..."
-                    }
+                    val detailMsg = if (index == 0) "Analyzing with $label..." else "Switching to $label..."
                     onProgress("ANALYZING", (index * 15f).coerceAtMost(45f), detailMsg)
                     logI("Attempting generateContent with model=$modelId (${index + 1}/${modelChain.size})")
                     val analysis = generateContentWithFile(analyzeClient, apiKey, modelId, fileUri, prompt)
@@ -338,7 +359,6 @@ class GeminiFilesClient(
                 lastError
             )
         } finally {
-            // 4. Always clean up remote file from Google Cloud
             remoteFileName?.let { name ->
                 try {
                     deleteRemoteFile(apiKey, name)
@@ -348,6 +368,93 @@ class GeminiFilesClient(
                 }
             }
         }
+    }
+
+    override suspend fun analyzePhotoPost(
+        apiKey: String,
+        imageFiles: List<File>,
+        prompt: String,
+        modelMode: String,
+        onProgress: (stage: String, progressPct: Float, detail: String) -> Unit
+    ): GeminiReelAnalysis = withContext(Dispatchers.IO) {
+        require(apiKey.isNotBlank()) { "Gemini API key is not configured. Please enter your key in Settings." }
+        val validImages = imageFiles.filter { it.exists() && it.length() > 0L }
+        require(validImages.isNotEmpty()) { "No image files available for photo post" }
+
+        val modelChain = resolveModelChain(modelMode)
+        val analyzeClient = client.newBuilder()
+            .readTimeout(55, TimeUnit.SECONDS)
+            .callTimeout(65, TimeUnit.SECONDS)
+            .build()
+
+        onProgress("UPLOADING", 70f, "Preparing images...")
+        val inlineParts = validImages.take(10).map { file ->
+            val mime = when {
+                file.name.endsWith(".webp", ignoreCase = true) -> "image/webp"
+                file.name.endsWith(".png", ignoreCase = true) -> "image/png"
+                else -> "image/jpeg"
+            }
+            val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+            mapOf(
+                "inline_data" to mapOf(
+                    "mime_type" to mime,
+                    "data" to b64
+                )
+            )
+        }
+        onProgress("UPLOADING", 100f, "Images ready")
+
+        var lastError: Exception? = null
+        for ((index, modelId) in modelChain.withIndex()) {
+            try {
+                onProgress("ANALYZING", (index * 15f).coerceAtMost(45f), "Analyzing post images...")
+                val url = "$BASE_URL/v1beta/models/$modelId:generateContent?key=$apiKey"
+                val generationConfig = LinkedHashMap<String, Any>().apply {
+                    put("responseMimeType", "application/json")
+                    put("maxOutputTokens", MAX_OUTPUT_TOKENS)
+                    if (modelId in THINKING_LOW_MODELS) {
+                        put("thinkingConfig", mapOf("thinkingLevel" to "low"))
+                    }
+                }
+                val payload = gson.toJson(
+                    mapOf(
+                        "contents" to listOf(
+                            mapOf(
+                                "role" to "user",
+                                "parts" to inlineParts + listOf(mapOf("text" to prompt))
+                            )
+                        ),
+                        "generationConfig" to generationConfig
+                    )
+                )
+                val request = Request.Builder()
+                    .url(url)
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+
+                val (statusCode, responseBody) = analyzeClient.newCall(request).execute().use { resp ->
+                    Pair(resp.code, resp.body?.string().orEmpty())
+                }
+                if (statusCode !in 200..299) {
+                    if (statusCode == 429) {
+                        quotaTracker?.recordRateLimit429()
+                    }
+                    val err = extractConciseApiError(responseBody, statusCode)
+                    throw GeminiApiException(statusCode, "HTTP $statusCode ($modelId): $err")
+                }
+                recordUsageIfPresent(responseBody)
+                return@withContext parseGeminiResponse(responseBody).copy(modelUsed = modelId)
+            } catch (e: Exception) {
+                lastError = e
+                val hasNext = index < modelChain.lastIndex
+                if (hasNext && shouldFallbackToNextModel(e)) {
+                    logW("Photo post model $modelId failed (${e.message}); falling back to ${modelChain[index + 1]}")
+                    continue
+                }
+                throw GeminiStageException("AI Analysis", e.message ?: "AI analysis failed", e)
+            }
+        }
+        throw GeminiStageException("AI Analysis", lastError?.message ?: "All Gemini models failed", lastError)
     }
 
     internal fun shouldFallbackToNextModel(e: Exception): Boolean {
@@ -360,7 +467,6 @@ class GeminiFilesClient(
         }
         if (e is InterruptedIOException || e is java.net.SocketTimeoutException || e is java.io.IOException) return true
         if (e is GeminiApiException) {
-            // Never fall back on auth errors (401/403)
             if (e.statusCode in listOf(401, 403)) return false
             return e.statusCode in listOf(400, 404, 429, 500, 502, 503, 504)
         }
@@ -419,14 +525,15 @@ class GeminiFilesClient(
     @Keep
     private data class RemoteFileResource(val fileName: String, val fileUri: String)
 
-    private fun uploadVideoResumable(
+    private fun uploadFileResumable(
         apiKey: String,
-        videoFile: File,
+        mediaFile: File,
+        mimeType: String,
         onUploadProgress: (Float) -> Unit = {}
     ): RemoteFileResource {
-        val fileLength = videoFile.length()
+        val fileLength = mediaFile.length()
         val startUrl = "$BASE_URL/upload/v1beta/files?key=$apiKey"
-        val metadataJson = """{"file": {"display_name": "${videoFile.nameWithoutExtension}"}}"""
+        val metadataJson = """{"file": {"display_name": "${mediaFile.nameWithoutExtension}"}}"""
 
         val startRequest = Request.Builder()
             .url(startUrl)
@@ -434,7 +541,7 @@ class GeminiFilesClient(
             .header("X-Goog-Upload-Protocol", "resumable")
             .header("X-Goog-Upload-Command", "start")
             .header("X-Goog-Upload-Header-Content-Length", fileLength.toString())
-            .header("X-Goog-Upload-Header-Content-Type", "video/mp4")
+            .header("X-Goog-Upload-Header-Content-Type", mimeType)
             .build()
 
         val uploadUrl = client.newCall(startRequest).execute().use { resp ->
@@ -446,8 +553,7 @@ class GeminiFilesClient(
                 ?: throw Exception("Missing X-Goog-Upload-URL in upload initiation response")
         }
 
-        // Upload in 8MB chunks
-        val raf = RandomAccessFile(videoFile, "r")
+        val raf = RandomAccessFile(mediaFile, "r")
         var offset = 0L
         var finalResponseBody = ""
 
@@ -600,11 +706,24 @@ class GeminiFilesClient(
         }
 
         if (statusCode !in 200..299) {
+            if (statusCode == 429) {
+                quotaTracker?.recordRateLimit429()
+            }
             val err = extractConciseApiError(responseBody, statusCode)
             throw GeminiApiException(statusCode, "HTTP $statusCode ($modelId): $err")
         }
 
+        recordUsageIfPresent(responseBody)
         return parseGeminiResponse(responseBody)
+    }
+
+    private fun recordUsageIfPresent(responseJson: String) {
+        val tracker = quotaTracker ?: return
+        runCatching {
+            val apiResponse = gson.fromJson(responseJson, GeminiApiResponse::class.java)
+            val totalTokens = apiResponse?.usageMetadata?.totalTokenCount ?: 0L
+            tracker.recordSuccess(totalTokens)
+        }
     }
 
     fun parseGeminiResponse(responseJson: String): GeminiReelAnalysis {
@@ -634,7 +753,6 @@ class GeminiFilesClient(
                 throw Exception("Gemini returned no non-thought text payload (finishReason=${finishReason ?: "UNKNOWN"})")
             }
 
-        // Clean any possible surrounding code block backticks or prose
         var cleanedJson = nonThoughtText.trim()
             .removePrefix("```json")
             .removePrefix("```")
@@ -651,7 +769,6 @@ class GeminiFilesClient(
         val raw = RESILIENT_GSON.fromJson(cleanedJson, GeminiReelAnalysis::class.java)
             ?: throw Exception("Failed to deserialize Gemini JSON response")
 
-        // Sanitize against Gson null injection on non-null Kotlin fields
         @Suppress("USELESS_ELVIS")
         return raw.copy(
             title = raw.title ?: "",

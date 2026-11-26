@@ -1,6 +1,7 @@
 package com.savyor.app.ui.screens.library
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
@@ -8,7 +9,9 @@ import androidx.work.WorkManager
 import coil.Coil
 import com.savyor.app.data.local.EncryptedSettingsManager
 import com.savyor.app.data.local.FtsQuerySanitizer
+import com.savyor.app.data.local.PendingDeleteBanner
 import com.savyor.app.data.local.SavyorDatabase
+import com.savyor.app.data.local.SoftDeleteController
 import com.savyor.app.data.local.entity.CategoryCorrectionEntity
 import com.savyor.app.data.local.entity.CategoryEntity
 import com.savyor.app.data.local.entity.ReelEntity
@@ -16,6 +19,11 @@ import com.savyor.app.data.remote.AppInstallLaunchResult
 import com.savyor.app.data.remote.AppUpdateCheckResult
 import com.savyor.app.data.remote.AppUpdateInfo
 import com.savyor.app.data.remote.AppUpdateManager
+import com.savyor.app.data.remote.DiscoveredInstagramItem
+import com.savyor.app.data.remote.InstagramExportParser
+import com.savyor.app.work.BulkImportState
+import com.savyor.app.work.BulkImportStatus
+import com.savyor.app.work.BulkImportWorker
 import com.savyor.app.work.EnqueueResult
 import com.savyor.app.work.WorkManagerScheduler
 import java.io.File
@@ -66,10 +74,10 @@ sealed class DateFilter {
         val shortFmt = DateTimeFormatter.ofPattern("MMM d")
         val zone = ZoneId.systemDefault()
         return when (this) {
-            AnyTime -> "Any Time"
+            AnyTime -> "Any time"
             Today -> "Today"
-            Last7Days -> "Last 7 Days"
-            Last30Days -> "Last 30 Days"
+            Last7Days -> "Past week"
+            Last30Days -> "Past month"
             is SingleDay -> Instant.ofEpochMilli(epochMillis).atZone(zone).toLocalDate().format(fmt)
             is Range -> {
                 val s = Instant.ofEpochMilli(startMillis).atZone(zone).toLocalDate().format(shortFmt)
@@ -115,6 +123,47 @@ sealed class DateFilter {
     }
 }
 
+sealed class SearchMode {
+    data object Empty : SearchMode()
+    data class Creator(val handle: String) : SearchMode()
+    data class General(val query: String) : SearchMode()
+}
+
+object SearchAndFilterHelper {
+    fun parseSearchMode(rawQuery: String): SearchMode {
+        val trimmed = rawQuery.trim()
+        if (trimmed.isEmpty()) return SearchMode.Empty
+        if (trimmed.startsWith("@")) {
+            val handle = trimmed.removePrefix("@").trim()
+            return SearchMode.Creator(handle)
+        }
+        return SearchMode.General(trimmed)
+    }
+
+    fun matchesCreatorFilter(reel: ReelEntity, handle: String): Boolean {
+        if (handle.isBlank()) {
+            return reel.creatorUsername.isNotBlank() || reel.creator.isNotBlank()
+        }
+        val needle = handle.lowercase()
+        return reel.creatorUsername.removePrefix("@").lowercase().contains(needle) ||
+            reel.creator.removePrefix("@").lowercase().contains(needle)
+    }
+
+    fun matchesPlainKeyword(reel: ReelEntity, keyword: String): Boolean {
+        val needle = keyword.trim().lowercase()
+        if (needle.isEmpty()) return true
+        return reel.title.lowercase().contains(needle) ||
+            reel.summary.lowercase().contains(needle) ||
+            reel.transcript.lowercase().contains(needle) ||
+            (reel.originalTranscript?.lowercase()?.contains(needle) == true) ||
+            reel.userNote.lowercase().contains(needle) ||
+            reel.tags.lowercase().contains(needle) ||
+            reel.visualMemory.lowercase().contains(needle) ||
+            reel.creator.lowercase().contains(needle) ||
+            reel.creatorUsername.lowercase().contains(needle)
+    }
+}
+
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
 
     private val db = SavyorDatabase.getInstance(application)
@@ -124,6 +173,21 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val scheduler = WorkManagerScheduler(application)
     private val settings = EncryptedSettingsManager(application)
     private val appUpdateManager = AppUpdateManager()
+
+    private val softDeleteController = SoftDeleteController(
+        scope = viewModelScope,
+        onCommitDelete = { shortcode ->
+            withContext(Dispatchers.IO) {
+                val snapDir = File(getApplication<Application>().filesDir, "snapshots/$shortcode")
+                if (snapDir.exists()) {
+                    snapDir.deleteRecursively()
+                }
+                reelDao.deleteByShortcode(shortcode)
+            }
+        }
+    )
+
+    val pendingDeleteBanner: StateFlow<PendingDeleteBanner?> = softDeleteController.banner
 
     val categories: StateFlow<List<CategoryEntity>> = categoryDao.getAllCategories()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -169,6 +233,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     private val _appUpdateDownloadProgress = MutableStateFlow(0)
     val appUpdateDownloadProgress: StateFlow<Int> = _appUpdateDownloadProgress.asStateFlow()
 
+    private val _showOnboarding = MutableStateFlow(!settings.hasCompletedOnboarding)
+    val showOnboarding: StateFlow<Boolean> = _showOnboarding.asStateFlow()
+
+    private val _discoveredImportItems = MutableStateFlow<List<DiscoveredInstagramItem>>(emptyList())
+    val discoveredImportItems: StateFlow<List<DiscoveredInstagramItem>> = _discoveredImportItems.asStateFlow()
+
+    val bulkImportStatus: StateFlow<BulkImportStatus> = BulkImportState.status
+
     private var downloadedAppUpdateFile: File? = null
 
     init {
@@ -178,6 +250,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             }
             checkAppUpdateSilentlyIfNeeded()
         }
+    }
+
+    fun refreshOnboardingFlag() {
+        _showOnboarding.value = !settings.hasCompletedOnboarding
+    }
+
+    fun completeOnboarding() {
+        settings.hasCompletedOnboarding = true
+        _showOnboarding.value = false
     }
 
     private suspend fun checkAppUpdateSilentlyIfNeeded() {
@@ -249,6 +330,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val starredOnly: Boolean,
         val sortOrder: SortOrder,
         val dateFilter: DateFilter,
+        val hiddenShortcodes: Set<String>,
         val refreshTick: Long
     )
 
@@ -259,38 +341,54 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _starredOnly,
         _sortOrder,
         _dateFilter,
+        softDeleteController.hiddenShortcodes,
         _refreshTrigger
     ) { values ->
+        @Suppress("UNCHECKED_CAST")
         BaseFilterState(
             status = values[0] as String,
             query = values[1] as String,
             starredOnly = values[2] as Boolean,
             sortOrder = values[3] as SortOrder,
             dateFilter = values[4] as DateFilter,
-            refreshTick = values[5] as Long
+            hiddenShortcodes = values[5] as Set<String>,
+            refreshTick = values[6] as Long
         )
     }.flatMapLatest { state ->
-        val baseFlow = when {
-            state.query.isNotBlank() -> {
-                val ftsQuery = FtsQuerySanitizer.sanitizeForFts5(state.query)
+        val searchMode = SearchAndFilterHelper.parseSearchMode(state.query)
+        val baseFlow = when (searchMode) {
+            is SearchMode.General -> {
+                val ftsQuery = FtsQuerySanitizer.sanitizeForFts5(searchMode.query)
                 if (ftsQuery != null) {
                     reelDao.searchReelsFts(ftsQuery).catch {
-                        emitAll(reelDao.searchReelsFallback(state.query.trim()))
+                        emitAll(reelDao.searchReelsFallback(searchMode.query))
                     }
                 } else {
-                    reelDao.searchReelsFallback(state.query.trim())
+                    reelDao.searchReelsFallback(searchMode.query)
                 }
             }
-            state.status == "All" -> reelDao.getAllReels()
-            else -> reelDao.getReelsByStatus(state.status)
+            is SearchMode.Creator -> {
+                if (state.status == "All") reelDao.getAllReels() else reelDao.getReelsByStatus(state.status)
+            }
+            SearchMode.Empty -> {
+                if (state.status == "All") reelDao.getAllReels() else reelDao.getReelsByStatus(state.status)
+            }
         }
 
         baseFlow.map { list ->
             val filtered = list.filter { reel ->
+                if (reel.shortcode in state.hiddenShortcodes) return@filter false
                 val matchesStar = !state.starredOnly || reel.isStarred
-                val matchesStatus = state.query.isBlank() || state.status == "All" || reel.status == state.status
+                val matchesStatus = when (searchMode) {
+                    is SearchMode.General -> state.status == "All" || reel.status == state.status
+                    else -> true
+                }
+                val matchesCreator = when (searchMode) {
+                    is SearchMode.Creator -> SearchAndFilterHelper.matchesCreatorFilter(reel, searchMode.handle)
+                    else -> true
+                }
                 val matchesDate = state.dateFilter.matches(reel.createdAt)
-                matchesStar && matchesStatus && matchesDate
+                matchesStar && matchesStatus && matchesCreator && matchesDate
             }
             when (state.sortOrder) {
                 SortOrder.NEWEST -> filtered.sortedByDescending { it.createdAt }
@@ -335,6 +433,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _dateFilter.value = DateFilter.AnyTime
     }
 
+    fun softDeleteReel(reel: ReelEntity) {
+        softDeleteController.softDelete(reel.shortcode, reel.title)
+    }
+
+    fun undoSoftDelete() {
+        softDeleteController.undo()
+    }
+
     private suspend fun reconcileStalledJobs() {
         val app = getApplication<Application>()
         val workManager = WorkManager.getInstance(app)
@@ -353,7 +459,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     info.state == WorkInfo.State.BLOCKED
             }
             val staleWithoutUpdates = (now - reel.updatedAt) > 10L * 60L * 1000L
-            if (!hasLiveWork || staleWithoutUpdates) {
+            val pastStartupGrace = (now - reel.updatedAt) > 5_000L
+            if ((!hasLiveWork && pastStartupGrace) || staleWithoutUpdates) {
                 if (hasLiveWork && staleWithoutUpdates) {
                     runCatching { workManager.cancelUniqueWork("process_reel_${reel.shortcode}") }
                 }
@@ -428,6 +535,66 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun discoverBulkImportFromUri(uri: Uri) {
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                val app = getApplication<Application>()
+                val existing = reelDao.getAllShortcodes().toSet()
+                val name = uri.toString().lowercase()
+                app.contentResolver.openInputStream(uri)?.use { stream ->
+                    when {
+                        name.endsWith(".zip") -> InstagramExportParser.parseFromZipStream(stream, existing)
+                        name.endsWith(".json") -> InstagramExportParser.parseSavedPostsJson(stream.readBytes().toString(Charsets.UTF_8), existing)
+                        name.endsWith(".html") || name.endsWith(".htm") -> InstagramExportParser.parseSavedPostsHtml(stream.readBytes().toString(Charsets.UTF_8), existing)
+                        else -> {
+                            val bytes = stream.readBytes()
+                            if (bytes.size >= 2 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()) {
+                                InstagramExportParser.parseFromZipStream(bytes.inputStream(), existing)
+                            } else {
+                                val text = bytes.toString(Charsets.UTF_8)
+                                if (text.trimStart().startsWith("{") || text.trimStart().startsWith("[")) {
+                                    InstagramExportParser.parseSavedPostsJson(text, existing)
+                                } else {
+                                    InstagramExportParser.parseSavedPostsHtml(text, existing)
+                                }
+                            }
+                        }
+                    }
+                }.orEmpty()
+            }
+            _discoveredImportItems.value = items
+            if (items.isEmpty()) {
+                _snackbarMessage.emit("No Instagram reel or post links found in file")
+            }
+        }
+    }
+
+    fun discoverBulkImportFromText(rawText: String) {
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                val existing = reelDao.getAllShortcodes().toSet()
+                InstagramExportParser.parseMultiUrlText(rawText, existing)
+            }
+            _discoveredImportItems.value = items
+            if (items.isEmpty()) {
+                _snackbarMessage.emit("No valid Instagram links found")
+            }
+        }
+    }
+
+    fun clearDiscoveredImportItems() {
+        _discoveredImportItems.value = emptyList()
+    }
+
+    fun startBulkImport(selectedUrls: List<String>) {
+        if (selectedUrls.isEmpty()) return
+        BulkImportWorker.enqueueSequential(getApplication(), selectedUrls)
+        _discoveredImportItems.value = emptyList()
+        viewModelScope.launch {
+            _snackbarMessage.emit("Queued ${selectedUrls.size} items sequentially on Wi-Fi")
+        }
+    }
+
     fun addCategory(name: String) {
         viewModelScope.launch {
             val clean = name.trim()
@@ -453,24 +620,6 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             withContext(Dispatchers.IO) {
                 categoryDao.updateCategoryOrder(orderedIds)
             }
-        }
-    }
-
-    fun nextTriageStatus(currentStatus: String): String = when (currentStatus.uppercase()) {
-        "UNREAD" -> "REVIEWED"
-        "REVIEWED" -> "TRIED"
-        else -> "UNREAD"
-    }
-
-    fun setReelStatus(shortcode: String, status: String) {
-        viewModelScope.launch {
-            reelDao.updateStatus(shortcode, status)
-        }
-    }
-
-    fun setReelStarred(shortcode: String, isStarred: Boolean) {
-        viewModelScope.launch {
-            reelDao.updateStarred(shortcode, isStarred)
         }
     }
 

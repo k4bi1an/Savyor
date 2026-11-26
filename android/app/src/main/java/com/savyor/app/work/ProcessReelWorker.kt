@@ -4,6 +4,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.ServiceInfo
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -14,6 +15,7 @@ import androidx.work.WorkerParameters
 import com.google.gson.Gson
 import com.savyor.app.R
 import com.savyor.app.data.local.EncryptedSettingsManager
+import com.savyor.app.data.local.QuotaTracker
 import com.savyor.app.data.local.SavyorDatabase
 import com.savyor.app.data.local.SnapshotCacheManager
 import com.savyor.app.data.remote.*
@@ -65,6 +67,7 @@ class ProcessReelWorker(
         val reelDao = db.reelDao()
         val correctionDao = db.categoryCorrectionDao()
         val settings = EncryptedSettingsManager(applicationContext)
+        val latencyAverages = StageLatencyTracker.getAverages(applicationContext)
 
         val reel = reelDao.getReelByShortcode(shortcode) ?: run {
             Log.e(TAG, "Reel $shortcode not found in database")
@@ -80,12 +83,17 @@ class ProcessReelWorker(
         runCatching { setForeground(createForegroundInfo(notificationId, 5, "Starting reel analysis...")) }
 
         val downloader = PipelineDependencies.downloaderOverride ?: YtDlpEngine(applicationContext)
-        val geminiClient = PipelineDependencies.geminiClientOverride ?: GeminiFilesClient()
+        val geminiClient = PipelineDependencies.geminiClientOverride
+            ?: GeminiFilesClient(quotaTracker = QuotaTracker(applicationContext))
         val frameExtractor = PipelineDependencies.frameExtractorOverride ?: FrameExtractor(applicationContext)
 
         var downloadedVideoFile: File? = null
+        var downloadedImages: List<File> = emptyList()
         val totalStartMs = SystemClock.elapsedRealtime()
         var currentStage = "Download"
+        var ytDurationMs = 0L
+        var aiDurationMs = 0L
+        var frameDurationMs = 0L
 
         val progressMutex = Mutex()
         var lastEmitAtMs = 0L
@@ -125,8 +133,8 @@ class ProcessReelWorker(
             reelDao.updateProcessingAndStatus(shortcode, "DOWNLOADING", "PROCESSING", null, 6, "Connecting to Instagram...")
             emitProgress("DOWNLOADING", 6, "Connecting to Instagram...", force = true)
 
-            // 2. Download reel with real-time yt-dlp progress
-            Log.i(TAG, "Downloading reel: ${reel.cleanUrl}")
+            // 2. Download reel or /p/ post
+            Log.i(TAG, "Downloading media: ${reel.cleanUrl}")
             val ytStartMs = SystemClock.elapsedRealtime()
             val downloadResult = coroutineScope {
                 downloader.downloadReel(reel.cleanUrl, shortcode) { pct, detail ->
@@ -136,20 +144,24 @@ class ProcessReelWorker(
                     }
                 }
             }
-            val ytDurationMs = SystemClock.elapsedRealtime() - ytStartMs
+            ytDurationMs = SystemClock.elapsedRealtime() - ytStartMs
             downloadedVideoFile = downloadResult.videoFile
-            val downloadedBytes = downloadedVideoFile.length()
+            downloadedImages = downloadResult.imageFiles
+            val downloadedBytes = downloadResult.fileSizeBytes
             val creator = downloadResult.creator.ifBlank { reel.creator }
             val creatorUsername = downloadResult.creatorUsername.ifBlank { reel.creatorUsername }
 
-            // 3. Mark as UPLOADING (48%..66%) before Gemini upload/analysis
+            // 3. Mark as UPLOADING (48%..66%)
             currentStage = "Upload"
-            emitProgress("UPLOADING", 48, "Preparing video upload...", force = true)
+            emitProgress("UPLOADING", 48, "Preparing media...", force = true)
 
-            // Read duration before building prompt so Gemini never hallucinates out-of-bounds timestamps
-            val videoDurationSec = (frameExtractor as? FrameExtractor)
-                ?.readVideoDurationSec(downloadedVideoFile)
-                ?.takeIf { it > 0 }
+            val videoDurationSec = if (downloadResult.isPhotoPost) {
+                null
+            } else {
+                (frameExtractor as? FrameExtractor)
+                    ?.readVideoDurationSec(downloadedVideoFile)
+                    ?.takeIf { it > 0 }
+            }
 
             // 4. Load recent 5 category corrections and dynamic categories
             val recentCorrections = correctionDao.getRecentCorrections(5)
@@ -164,32 +176,33 @@ class ProcessReelWorker(
                 videoDurationSec = videoDurationSec
             )
 
-            // 6. Call Gemini (48%..66% upload, 68%..89% analysis)
-            Log.i(TAG, "Sending video to Gemini (mode=${settings.geminiModelMode}) for multimodal analysis...")
+            // 6. Call Gemini with telemetry-paced ticker (68%..89%)
+            Log.i(TAG, "Sending media to Gemini (mode=${settings.geminiModelMode}, photo=${downloadResult.isPhotoPost})...")
             val aiStartMs = SystemClock.elapsedRealtime()
             val apiKey = settings.geminiApiKey
+            val expectedAiMs = latencyAverages.avgAiMs.coerceAtLeast(4_000L)
             val analysis = coroutineScope {
                 var analyzingStarted = false
-                var currentAnalyzeDetail = "Analyzing video with AI..."
+                var currentAnalyzeDetail = "Analyzing with AI..."
                 var currentAnalyzeProgress = 68
 
                 val tickerJob = launch {
                     while (isActive) {
-                        delay(1500L)
+                        delay(700L)
                         if (analyzingStarted && currentAnalyzeProgress < 88) {
-                            currentAnalyzeProgress = (currentAnalyzeProgress + 2).coerceAtMost(88)
-                            emitProgress("ANALYZING", currentAnalyzeProgress, currentAnalyzeDetail)
+                            val elapsedAi = (SystemClock.elapsedRealtime() - aiStartMs).coerceAtLeast(0L)
+                            val paced = 68 + ((elapsedAi.toFloat() / expectedAiMs.toFloat()) * 20f).toInt()
+                            val next = paced.coerceIn(currentAnalyzeProgress + 1, 88)
+                            if (next > currentAnalyzeProgress) {
+                                currentAnalyzeProgress = next
+                                emitProgress("ANALYZING", currentAnalyzeProgress, currentAnalyzeDetail)
+                            }
                         }
                     }
                 }
 
                 try {
-                    geminiClient.analyzeReel(
-                        apiKey = apiKey,
-                        videoFile = downloadedVideoFile,
-                        prompt = prompt,
-                        modelMode = settings.geminiModelMode
-                    ) { stage, stagePct, detail ->
+                    val onStageProgress: (String, Float, String) -> Unit = { stage, stagePct, detail ->
                         if (stage == "UPLOADING") {
                             currentStage = "Upload"
                             val mapped = 48 + (stagePct * 0.18f).toInt()
@@ -209,20 +222,35 @@ class ProcessReelWorker(
                             }
                         }
                     }
+                    if (downloadResult.isPhotoPost && downloadedImages.isNotEmpty()) {
+                        geminiClient.analyzePhotoPost(
+                            apiKey = apiKey,
+                            imageFiles = downloadedImages,
+                            prompt = prompt,
+                            modelMode = settings.geminiModelMode,
+                            onProgress = onStageProgress
+                        )
+                    } else {
+                        geminiClient.analyzeReel(
+                            apiKey = apiKey,
+                            videoFile = downloadedVideoFile,
+                            prompt = prompt,
+                            modelMode = settings.geminiModelMode,
+                            onProgress = onStageProgress
+                        )
+                    }
                 } finally {
                     tickerJob.cancel()
                 }
             }
-            val aiDurationMs = SystemClock.elapsedRealtime() - aiStartMs
+            aiDurationMs = SystemClock.elapsedRealtime() - aiStartMs
 
-            // Validate category against available list (fallback to "Other")
             val validatedCategory = if (availableCategories.any { it.equals(analysis.category, ignoreCase = true) }) {
                 availableCategories.first { it.equals(analysis.category, ignoreCase = true) }
             } else {
                 "Other"
             }
 
-            // Deterministic URL normalization & regex rescue
             val mergedLinks = LinkExtractor.extractAndMerge(
                 aiLinks = analysis.extractedResources,
                 caption = downloadResult.caption,
@@ -234,32 +262,33 @@ class ProcessReelWorker(
             // 7. Extract thumbnail and key moment frames (90%..98%)
             currentStage = "Frames"
             emitProgress("FRAMES", 90, "Capturing visual moments...", force = true)
-            Log.i(TAG, "Extracting WebP frames via MediaMetadataRetriever...")
             val frameStartMs = SystemClock.elapsedRealtime()
-            val boundedMoments = GeminiFilesClient.filterValidKeyMoments(analysis.keyMoments, videoDurationSec)
-            val framesResult = coroutineScope {
-                frameExtractor.extractFrames(
-                    videoFile = downloadedVideoFile,
-                    shortcode = shortcode,
-                    keyMoments = boundedMoments
-                ) { done, total ->
-                    val mapped = 90 + ((done.toFloat() / total.coerceAtLeast(1).toFloat()) * 8f).toInt()
-                    val detail = if (total > 1) {
-                        "Capturing visual moments ($done/$total)..."
-                    } else {
-                        "Capturing cover snapshot..."
-                    }
-                    launch {
-                        emitProgress("FRAMES", mapped, detail)
+            val framesResult = if (downloadResult.isPhotoPost && downloadedImages.isNotEmpty()) {
+                extractPhotoCarouselSnapshots(shortcode, downloadedImages)
+            } else {
+                val boundedMoments = GeminiFilesClient.filterValidKeyMoments(analysis.keyMoments, videoDurationSec)
+                coroutineScope {
+                    frameExtractor.extractFrames(
+                        videoFile = downloadedVideoFile,
+                        shortcode = shortcode,
+                        keyMoments = boundedMoments
+                    ) { done, total ->
+                        val mapped = 90 + ((done.toFloat() / total.coerceAtLeast(1).toFloat()) * 8f).toInt()
+                        val detail = if (total > 1) "Capturing visual moments ($done/$total)..." else "Capturing cover snapshot..."
+                        launch {
+                            emitProgress("FRAMES", mapped, detail)
+                        }
                     }
                 }
             }
-            val frameDurationMs = SystemClock.elapsedRealtime() - frameStartMs
+            frameDurationMs = SystemClock.elapsedRealtime() - frameStartMs
             SnapshotCacheManager.enforceSnapshotLruCap(applicationContext.filesDir)
 
             val totalDurationMs = SystemClock.elapsedRealtime() - totalStartMs
+            StageLatencyTracker.recordCompletion(applicationContext, ytDurationMs, aiDurationMs, frameDurationMs)
 
             // 8. Update database with complete note & transition PROCESSING -> UNREAD
+            val resolvedModel = analysis.modelUsed.ifBlank { GeminiFilesClient.MODEL_NAME }
             val updatedReel = reel.copy(
                 creator = creator,
                 creatorUsername = creatorUsername,
@@ -293,12 +322,36 @@ class ProcessReelWorker(
                 coverSizeBytes = framesResult.coverSizeBytes,
                 framesExtractedCount = framesResult.keyMomentsWithImages.size,
                 linksExtractedCount = mergedLinks.size,
-                aiModelUsed = analysis.modelUsed.ifBlank { GeminiFilesClient.MODEL_NAME },
+                aiModelUsed = resolvedModel,
                 processingError = null
             )
 
             reelDao.update(updatedReel)
-            Log.i(TAG, "Successfully processed note for reel $shortcode in ${totalDurationMs}ms: \"${analysis.title}\"")
+
+            // Post actionable saved notification (Favorite / Mark Reviewed)
+            runCatching {
+                ReelNotificationHelper.postReelSavedNotification(
+                    context = applicationContext,
+                    shortcode = shortcode,
+                    title = updatedReel.title,
+                    category = validatedCategory,
+                    summary = updatedReel.summary
+                )
+            }
+
+            // Anonymous diagnostics (opt-in only, no-op when blank URL)
+            AnonymousTelemetryReporter.reportIfEnabled(
+                context = applicationContext,
+                payload = AnonymousTelemetryReporter.buildPayload(
+                    modelUsed = resolvedModel,
+                    ytDlpDurationMs = ytDurationMs,
+                    aiAnalysisDurationMs = aiDurationMs,
+                    frameExtractDurationMs = frameDurationMs,
+                    totalProcessingDurationMs = totalDurationMs
+                )
+            )
+
+            Log.i(TAG, "Successfully processed note for $shortcode in ${totalDurationMs}ms: \"${analysis.title}\"")
             Result.success()
         } catch (e: Exception) {
             val failingStage = (e as? GeminiStageException)?.stage ?: currentStage
@@ -307,18 +360,76 @@ class ProcessReelWorker(
                 .trim()
             val conciseReason = if (rawMsg.length > 140) rawMsg.take(137) + "..." else rawMsg
             val errorMsg = "$failingStage failed: $conciseReason"
-            Log.e(TAG, "Failed processing reel $shortcode [$failingStage]: $rawMsg", e)
+            Log.e(TAG, "Failed processing $shortcode [$failingStage]: $rawMsg", e)
             reelDao.updateProcessingAndStatus(shortcode, "FAILED", "FAILED", errorMsg, 0, null)
+
+            val errCode = (e as? GeminiApiException)?.statusCode?.toString()
+                ?: (e.cause as? GeminiApiException)?.statusCode?.toString()
+                ?: e.javaClass.simpleName
+            AnonymousTelemetryReporter.reportIfEnabled(
+                context = applicationContext,
+                payload = AnonymousTelemetryReporter.buildPayload(
+                    stageFailed = failingStage,
+                    errorCode = errCode,
+                    ytDlpDurationMs = ytDurationMs.takeIf { it > 0 },
+                    aiAnalysisDurationMs = aiDurationMs.takeIf { it > 0 },
+                    frameExtractDurationMs = frameDurationMs.takeIf { it > 0 },
+                    totalProcessingDurationMs = SystemClock.elapsedRealtime() - totalStartMs
+                )
+            )
             Result.failure()
         } finally {
-            // CRITICAL REQUIREMENT: Always delete temporary .mp4 so permanent video storage is 0 MB
             downloadedVideoFile?.let { file ->
                 if (file.exists()) {
-                    val deleted = file.delete()
-                    Log.i(TAG, "Deleted temporary video file ${file.name}: $deleted (Storage freed)")
+                    file.delete()
+                }
+            }
+            downloadedImages.forEach { img ->
+                if (img.exists()) {
+                    img.delete()
                 }
             }
         }
+    }
+
+    private fun extractPhotoCarouselSnapshots(
+        shortcode: String,
+        imageFiles: List<File>
+    ): ExtractedFramesResult {
+        val outputDir = File(applicationContext.filesDir, "snapshots/$shortcode").apply { mkdirs() }
+        var thumbPath: String? = null
+        var coverBytes = 0L
+        val moments = mutableListOf<KeyMomentWithImage>()
+
+        imageFiles.forEachIndexed { idx, src ->
+            val bmp = BitmapFactory.decodeFile(src.absolutePath) ?: return@forEachIndexed
+            try {
+                if (idx == 0) {
+                    val thumbFile = File(outputDir, "thumb.webp")
+                    coverBytes = ImageCompressor.saveOptimizedWebp(bmp, thumbFile, maxWidthPx = 540, quality = 78)
+                    thumbPath = thumbFile.absolutePath
+                } else {
+                    val slideFile = File(outputDir, "moment_${idx}_slide.webp")
+                    ImageCompressor.saveOptimizedWebp(bmp, slideFile, maxWidthPx = 720, quality = 80)
+                    moments.add(
+                        KeyMomentWithImage(
+                            timestampSec = idx,
+                            label = "Slide ${idx + 1}",
+                            webpPath = slideFile.absolutePath
+                        )
+                    )
+                }
+            } finally {
+                bmp.recycle()
+            }
+        }
+
+        return ExtractedFramesResult(
+            thumbnailPath = thumbPath,
+            keyMomentsWithImages = moments,
+            videoDurationSec = 0,
+            coverSizeBytes = coverBytes
+        )
     }
 
     private fun ensureNotificationChannel() {

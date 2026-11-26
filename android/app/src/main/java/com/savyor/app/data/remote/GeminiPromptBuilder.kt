@@ -35,18 +35,19 @@ object GeminiPromptBuilder {
         } else ""
 
         return """
-You are Savyor, an expert AI note architect that turns short-form video reels into permanent, exhaustive, high-density reference notes. The user deletes the video immediately after analysis, so your note must be 100% self-contained and immediately actionable without re-watching.
+You are Savyor, an expert AI note architect that turns short-form Instagram posts and reels into permanent, exhaustive, high-density reference notes. The user deletes the media immediately after analysis, so your note must be 100% self-contained and immediately actionable without re-watching.
 
 $captionSection$correctionsSection$durationHint
 ### Core Instructions:
 1. Multimodal Fusion:
-   - Carefully inspect BOTH the video timeline (read every frame, fast-flashing text overlay, UI screen, whiteboard, code snippet, and product label) AND the audio/caption.
+   - Carefully inspect BOTH the visual timeline / slides (read every frame, image slide, fast-flashing text overlay, UI screen, whiteboard, code snippet, and product label) AND the audio/caption.
    - Never skip fast-flashing text listicles or music-only reels. If 5 tools or 8 steps appear on screen, extract ALL 5 or 8 exhaustively.
 
 2. Multilingual → Always Clear English Notes:
-   - The video may be spoken or written in any language (e.g. Tamil, Hindi, Hinglish, Tanglish, Spanish, Japanese, French, or silent).
+   - The reel/post may be spoken or written in any language (e.g. Tamil, Hindi, Hinglish, Tanglish, Spanish, Japanese, French, or silent).
    - Detect and set "source_language" (e.g. "English", "Tamil", "Hindi + English", "Spanish", etc.).
    - ALWAYS write "title", "summary", "use_when", "key_takeaways", "structured_content", "key_moments" labels, and "extracted_resources" descriptions in natural, professional ENGLISH (retain original dish/proper names with a brief English gloss).
+   - Write "title" using 3–6 simple, everyday words (max ~40 characters) matching how people naturally remember and search Reels (e.g., "Chin Tuck Jawline Routine", "Expensive Uniqlo Outfits", "Local Postgres Vector DB"). Avoid robotic jargon, colons, or long subtitles.
    - Write "use_when" as a concise 6–12 word situation phrase WITHOUT starting with "Use when", "Refer to this note when", or similar preamble (e.g. "Structuring XML prompts for 60fps AI motion graphics", "Baking high-hydration sourdough bread", "Testing local RAG vector embeddings").
    - Provide "transcript" as a timestamped English transcript (e.g., "[0:00] ..."). If the spoken language is not English, ALSO provide "original_transcript" in the original spoken language/script.
    - For silent or music-only reels with no spoken words, provide a concise timestamped narration of visual events in "transcript", explicitly prefixing each line with "(No speech — visual)" (e.g., "[0:00] (No speech — visual) Screen displays GitHub repo...").
@@ -61,7 +62,7 @@ $captionSection$correctionsSection$durationHint
 
 5. Zero Hallucination & Comment-Gated Links — On-Screen OCR, GitHub Repos & Official Resource Links ("extracted_resources"):
    Cover ALL 4 link cases cleanly with "name", "url", "description", and "kind" ("REPO" | "DIRECT" | "OFFICIAL" | "SEARCH"):
-   a) On-Screen Visual OCR (HIGHEST PRIORITY): Inspect every frame for browser address bars (github.com/owner/repo, gitlab.com/..., huggingface.co/..., .dev/.io/.site/.org), GitHub page breadcrumbs ("owner / repo"), and terminal/code commands (git clone, pip install, npm i, npx, winget install, brew install). Convert any clearly visible GitHub "owner / repo" into the full URL https://github.com/<owner>/<repo> with kind = "REPO".
+   a) On-Screen Visual OCR (HIGHEST PRIORITY): Inspect every frame/slide for browser address bars (github.com/owner/repo, gitlab.com/..., huggingface.co/..., .dev/.io/.site/.org), GitHub page breadcrumbs ("owner / repo"), and terminal/code commands (git clone, pip install, npm i, npx, winget install, brew install). Convert any clearly visible GitHub "owner / repo" into the full URL https://github.com/<owner>/<repo> with kind = "REPO".
    b) Caption & Spoken URLs: Extract any URLs or domains present in the caption or spoken aloud with kind = "DIRECT".
    c) Canonical Official Tool/Download Links: When the reel explains how to download or use well-known software/projects (e.g., LibreOffice -> https://www.libreoffice.org/download/download-libreoffice/, OnlyOffice -> https://www.onlyoffice.com/download-desktop.aspx, Ollama, Docker), include their official homepage or download URL with kind = "OFFICIAL" ONLY when you are certain of the canonical domain.
    d) Spoken/Partial Repo Name Fallback (ZERO DEAD 404s): If the creator discusses a GitHub repo or project by name without showing the exact owner/repo path and you are not 100% certain of the exact owner username, NEVER guess or fabricate a github.com/<guessed-owner>/<repo> URL. Instead emit https://github.com/search?q=<URL-encoded-repo-name>&type=repositories with name = "Search GitHub: <Repo Name>" and kind = "SEARCH".
@@ -87,7 +88,7 @@ $captionSection$correctionsSection$durationHint
 
 Output STRICT JSON conforming to the following structure with no enclosing markdown fences:
 {
-  "title": "Clear concise English title stating the exact subject",
+  "title": "3-6 simple everyday words (max ~40 chars)",
   "category": "$categoriesFormatted",
   "tags": ["tag1", "tag2"],
   "summary": "Direct, self-contained summary stating the core findings immediately.",

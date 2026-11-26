@@ -7,31 +7,34 @@ import android.provider.Settings
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -39,20 +42,27 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.savyor.app.ui.screens.library.CrystalIconWell
+import com.savyor.app.BuildConfig
+import com.savyor.app.data.remote.GeminiModelOption
+import com.savyor.app.ui.components.BulkImportSheet
 import com.savyor.app.ui.theme.*
 
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateBack: () -> Unit,
-    onNavigateToManageCategories: () -> Unit = {}
+    onNavigateToManageCategories: () -> Unit = {},
+    onReplayTutorial: () -> Unit = {}
 ) {
     val colors = LocalSavyorColors.current
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
+
     val maskedApiKey by viewModel.maskedApiKey.collectAsState()
     val isWifiOnly by viewModel.isWifiOnly.collectAsState()
+    val showUseWhenCues by viewModel.showUseWhenCues.collectAsState()
+    val shareAnonymousDiagnostics by viewModel.shareAnonymousDiagnostics.collectAsState()
+    val quotaSnapshot by viewModel.quotaSnapshot.collectAsState()
     val ytDlpVersion by viewModel.ytDlpVersion.collectAsState()
     val ytDlpLatestVersion by viewModel.ytDlpLatestVersion.collectAsState()
     val ytDlpUpdateStatus by viewModel.ytDlpUpdateStatus.collectAsState()
@@ -64,18 +74,30 @@ fun SettingsScreen(
     val isBackingUp by viewModel.isBackingUp.collectAsState()
     val isRestoring by viewModel.isRestoring.collectAsState()
     val isExportingTelemetry by viewModel.isExportingTelemetry.collectAsState()
+    val isExportingVideos by viewModel.isExportingVideos.collectAsState()
+    val videoExportProgressText by viewModel.videoExportProgressText.collectAsState()
     val lastBackupMs by viewModel.lastBackupMs.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
     val geminiModel by viewModel.geminiModel.collectAsState()
     val availableAppUpdate by viewModel.availableAppUpdate.collectAsState()
     val appUpdateStatus by viewModel.appUpdateStatus.collectAsState()
     val appUpdateDownloadProgress by viewModel.appUpdateDownloadProgress.collectAsState()
+    val categories by viewModel.categories.collectAsState()
+    val discoveredImportItems by viewModel.discoveredImportItems.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
     var showApiKeyDialog by remember { mutableStateOf(false) }
+    var showModelSheet by remember { mutableStateOf(false) }
     var showAppUpdateDialog by remember { mutableStateOf(false) }
+    var showClearSnapshotsDialog by remember { mutableStateOf(false) }
+    var showBulkImportSheet by remember { mutableStateOf(false) }
+    var showVideoExportSheet by remember { mutableStateOf(false) }
+    var pendingVideoExportFavorites by remember { mutableStateOf(true) }
+    var pendingVideoExportCategory by remember { mutableStateOf<String?>(null) }
+    var pendingExportIncludeSnapshots by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
+        viewModel.refreshQuota()
         viewModel.backupRestoreMessage.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
@@ -86,7 +108,7 @@ fun SettingsScreen(
     ) { uri ->
         if (uri != null) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-            viewModel.exportBackup(uri)
+            viewModel.exportBackup(uri, includeSnapshots = pendingExportIncludeSnapshots)
         }
     }
 
@@ -99,6 +121,19 @@ fun SettingsScreen(
         }
     }
 
+    val exportVideoZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            viewModel.exportCompressedVideos(
+                uri = uri,
+                favoritesOnly = pendingVideoExportFavorites,
+                categoryName = pendingVideoExportCategory
+            )
+        }
+    }
+
     val exportTelemetryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -108,7 +143,14 @@ fun SettingsScreen(
         }
     }
 
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val bulkImportFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.discoverBulkImportFromUri(uri)
+        }
+    }
+
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Box(
@@ -116,287 +158,361 @@ fun SettingsScreen(
             .fillMaxSize()
             .background(colors.bgCanvas)
     ) {
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = statusBarTop + 76.dp,
-                bottom = navBarBottom + 36.dp,
-                start = 16.dp,
-                end = 16.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            // Section 0: Appearance (3-way Crystal Segmented Control)
-            item {
-                SectionLabel("APPEARANCE")
-                Spacer(modifier = Modifier.height(6.dp))
-
-                val cardShape = RoundedCornerShape(16.dp)
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .savyorCardBorder(cardShape),
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        Scaffold(
+            containerColor = colors.bgCanvas,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                // Pinned solid top bar (zero text slicing underneath)
+                Surface(
+                    color = colors.bgCanvas,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .statusBarsPadding()
+                            .height(54.dp)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onNavigateBack) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = "Back",
+                                tint = colors.inkPrimary
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Theme",
-                            fontFamily = SavyorSansFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
+                            text = "Settings",
+                            style = MaterialTheme.typography.headlineSmall,
                             color = colors.inkPrimary
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = colors.surfaceRecessed,
-                            border = BorderStroke(1.dp, colors.borderSubtle),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    }
+                }
+            }
+        ) { innerPadding ->
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .testTag("settings_list"),
+                contentPadding = PaddingValues(
+                    top = innerPadding.calculateTopPadding() + 8.dp,
+                    bottom = navBarBottom + 36.dp,
+                    start = 16.dp,
+                    end = 16.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                // 1. Appearance
+                item {
+                    SectionLabel("Appearance")
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    MatteSettingsGroup {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Text(
+                                text = "Theme",
+                                fontFamily = SavyorSansFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.5.sp,
+                                color = colors.inkPrimary
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = colors.surfaceRecessed,
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                SavyorThemeMode.entries.forEach { mode ->
-                                    val selected = themeMode == mode
-                                    val pillShape = RoundedCornerShape(10.dp)
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .then(
-                                                if (selected) {
-                                                    Modifier.savyorLiquidCrystal(
-                                                        tier = CrystalTier.PILL,
-                                                        shape = pillShape,
-                                                        activeRim = true
-                                                    )
-                                                } else {
-                                                    Modifier
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(4.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    SavyorThemeMode.entries.forEach { mode ->
+                                        val selected = themeMode == mode
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(9.dp))
+                                                .background(if (selected) colors.surfaceElevated else Color.Transparent)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    viewModel.setThemeMode(mode)
                                                 }
+                                                .padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = mode.label,
+                                                fontFamily = SavyorSansFamily,
+                                                fontSize = 13.sp,
+                                                fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                                color = if (selected) colors.inkPrimary else colors.inkMuted
                                             )
-                                            .clickable {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                viewModel.setThemeMode(mode)
-                                            }
-                                            .padding(vertical = 9.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Text(
-                                            text = mode.label,
-                                            fontFamily = SavyorSansFamily,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                            color = if (selected) colors.inkPrimary else colors.inkMuted
-                                        )
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                }
-            }
 
-            // Section 1: Gemini AI Key
-            item {
-                SectionLabel("GEMINI AI CONFIGURATION")
-                Spacer(modifier = Modifier.height(6.dp))
+                        SettingsHairline()
 
-                val cardShape = RoundedCornerShape(16.dp)
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .savyorCardBorder(cardShape),
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
-                                    "API Key",
+                                    text = "Show 'Use when' cues",
                                     fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Display contextual usage cues at the bottom of Reel notes",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Switch(
+                                checked = showUseWhenCues,
+                                onCheckedChange = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.setShowUseWhenCues(it)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = colors.ctaFg,
+                                    checkedTrackColor = colors.ctaBg
+                                )
+                            )
+                        }
+
+                        SettingsHairline()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.resetOnboardingForReplay()
+                                    onReplayTutorial()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Replay tutorial",
+                                fontFamily = SavyorSansFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.5.sp,
+                                color = colors.inkPrimary
+                            )
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = colors.inkMuted
+                            )
+                        }
+                    }
+                }
+
+                // 2. Gemini AI
+                item {
+                    SectionLabel("Gemini AI")
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    MatteSettingsGroup {
+                        // Daily AI Quota circular ring
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            QuotaCircularRing(remainingPercent = quotaSnapshot.remainingPercent)
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Daily quota remaining",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                val detailText = if (quotaSnapshot.hit429) {
+                                    "Rate limited (HTTP 429) · Resets midnight PT"
+                                } else {
+                                    "${quotaSnapshot.requestsUsed} requests · Resets midnight PT"
+                                }
+                                Text(
+                                    text = detailText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (quotaSnapshot.hit429) colors.errorFg else colors.inkMuted
+                                )
+                            }
+                        }
+
+                        SettingsHairline()
+
+                        // API Key Row
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    "API key",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
                                     color = colors.inkPrimary
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = maskedApiKey,
-                                    fontFamily = SavyorMonoFamily,
-                                    fontSize = 12.sp,
-                                    color = colors.inkSecondary
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
                                 )
                             }
-                            OutlinedButton(
+                            FilledTonalButton(
                                 onClick = { showApiKeyDialog = true },
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.borderSubtle)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
-                                Text("Set Key", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                                Text("Set key", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
                             }
                         }
 
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            color = colors.borderSubtle,
-                            thickness = 1.dp
-                        )
+                        SettingsHairline()
 
-                        Text(
-                            text = "Model",
-                            fontFamily = SavyorSansFamily,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                            color = colors.inkPrimary
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            com.savyor.app.data.remote.GeminiModelOption.entries.forEach { option ->
-                                val selected = geminiModel == option
-                                val pillShape = RoundedCornerShape(12.dp)
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(pillShape)
-                                        .then(
-                                            if (selected) {
-                                                Modifier.savyorLiquidCrystal(
-                                                    tier = CrystalTier.PILL,
-                                                    shape = pillShape,
-                                                    activeRim = true
-                                                )
-                                            } else {
-                                                Modifier
-                                                    .background(colors.surfaceRecessed)
-                                                    .border(1.dp, colors.borderSubtle, pillShape)
-                                            }
-                                        )
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            viewModel.setGeminiModel(option)
-                                        }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = option.displayName,
-                                        fontFamily = SavyorSansFamily,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                        color = if (selected) colors.inkPrimary else colors.inkSecondary
-                                    )
-                                    Text(
-                                        text = if (option == com.savyor.app.data.remote.GeminiModelOption.AUTO) "Auto fallback" else option.modeKey,
-                                        fontFamily = SavyorMonoFamily,
-                                        fontSize = 10.5.sp,
-                                        color = if (selected) colors.inkSecondary else colors.inkMuted
-                                    )
-                                }
-                            }
-                        }
-
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            color = colors.borderSubtle,
-                            thickness = 1.dp
-                        )
-
+                        // Single Collapsed AI Model Row (no raw model IDs on main screen)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showModelSheet = true
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            OutlinedButton(
-                                onClick = { viewModel.testGeminiConnection() },
-                                enabled = !isTestingConnection,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.borderSubtle)
-                            ) {
-                                if (isTestingConnection) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
-                                    Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "AI model",
+                                fontFamily = SavyorSansFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.5.sp,
+                                color = colors.inkPrimary
+                            )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val shortLabel = when (geminiModel) {
+                                    GeminiModelOption.AUTO -> "Auto"
+                                    else -> geminiModel.displayName
                                 }
-                                Text("Test Connection", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
-                            }
-
-                            when {
-                                isTestingConnection -> {
-                                    Text(
-                                        text = "Testing...",
-                                        fontFamily = SavyorSansFamily,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.inkSecondary
-                                    )
-                                }
-                                !connectionStatus.isNullOrBlank() -> {
-                                    val isSuccess = connectionStatus!!.startsWith("Connected")
-                                    Text(
-                                        text = if (isSuccess) "Connected" else "Failed",
-                                        fontFamily = SavyorSansFamily,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isSuccess) colors.triedFg else colors.errorFg
-                                    )
-                                }
+                                Text(
+                                    text = shortLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Icon(
+                                    imageVector = Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = colors.inkMuted
+                                )
                             }
                         }
 
-                        if (!connectionStatus.isNullOrBlank()) {
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = connectionStatus!!,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary
-                            )
+                        SettingsHairline()
+
+                        // Test Connection Row
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FilledTonalButton(
+                                    onClick = { viewModel.testGeminiConnection() },
+                                    enabled = !isTestingConnection,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    if (isTestingConnection) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text("Test connection", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
+                                }
+
+                                when {
+                                    isTestingConnection -> {
+                                        Text(
+                                            text = "Testing...",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.inkSecondary
+                                        )
+                                    }
+                                    !connectionStatus.isNullOrBlank() -> {
+                                        val isSuccess = connectionStatus!!.startsWith("Connected")
+                                        Text(
+                                            text = if (isSuccess) "Connected" else "Failed",
+                                            fontFamily = SavyorSansFamily,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = if (isSuccess) colors.triedFg else colors.errorFg
+                                        )
+                                    }
+                                }
+                            }
+                            if (!connectionStatus.isNullOrBlank()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = connectionStatus!!,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            // Section 2: Engine & Network
-            item {
-                SectionLabel("ENGINE & NETWORK")
-                Spacer(modifier = Modifier.height(6.dp))
+                // 3. Downloads
+                item {
+                    SectionLabel("Downloads")
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                val cardShape = RoundedCornerShape(16.dp)
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .savyorCardBorder(cardShape),
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    MatteSettingsGroup {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
-                                    "Wi-Fi Only Downloads",
+                                    "Wi-Fi only downloads",
                                     fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
                                     color = colors.inkPrimary
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    "Only process reels when connected to unmetered Wi-Fi",
+                                    "Only process reels on unmetered Wi-Fi",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkSecondary
+                                    color = colors.inkMuted
                                 )
                             }
                             Switch(
@@ -412,159 +528,133 @@ fun SettingsScreen(
                             )
                         }
 
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            color = colors.borderSubtle,
-                            thickness = 1.dp
-                        )
+                        SettingsHairline()
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showBulkImportSheet = true
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
-                                    "yt-dlp Engine Version",
+                                    "Import from Instagram",
                                     fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
                                     color = colors.inkPrimary
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        ytDlpVersion,
-                                        fontFamily = SavyorMonoFamily,
-                                        fontSize = 12.sp,
-                                        color = colors.inkSecondary
-                                    )
-                                    val (badgeText, badgeFg, badgeBg) = when (ytDlpUpdateStatus) {
-                                        "UP_TO_DATE" -> Triple("Up to date", colors.triedFg, colors.triedBg)
-                                        "UPDATE_AVAILABLE" -> Triple(
-                                            if (ytDlpLatestVersion.isNotBlank()) "Update available ($ytDlpLatestVersion)" else "Update available",
-                                            colors.reviewedFg,
-                                            colors.reviewedBg
-                                        )
-                                        "CHECKING" -> Triple("Checking...", colors.unreadFg, colors.unreadBg)
-                                        else -> Triple("Unknown", colors.inkMuted, colors.surfaceRecessed)
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = badgeBg
-                                    ) {
-                                        Text(
-                                            text = badgeText,
-                                            fontFamily = SavyorMonoFamily,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = badgeFg,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    "Bulk import saved_posts.json / .zip or pasted links",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.inkMuted)
+                        }
+
+                        SettingsHairline()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    "yt-dlp engine",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                val statusSummary = when (ytDlpUpdateStatus) {
+                                    "UP_TO_DATE" -> "$ytDlpVersion · Up to date"
+                                    "UPDATE_AVAILABLE" -> "$ytDlpVersion · Update available ($ytDlpLatestVersion)"
+                                    "CHECKING" -> "$ytDlpVersion · Checking..."
+                                    else -> ytDlpVersion
                                 }
+                                Text(
+                                    text = statusSummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
                                 if (ytDlpLastCheckedMs > 0L) {
-                                    Spacer(modifier = Modifier.height(3.dp))
                                     val rel = DateUtils.getRelativeTimeSpanString(
                                         ytDlpLastCheckedMs,
                                         System.currentTimeMillis(),
                                         DateUtils.MINUTE_IN_MILLIS
                                     )
                                     Text(
-                                        text = "Last checked: $rel",
-                                        fontFamily = SavyorSansFamily,
-                                        fontSize = 11.sp,
+                                        text = "Checked $rel",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontSize = 11.5.sp,
                                         color = colors.inkMuted
                                     )
                                 }
                             }
-                            OutlinedButton(
+                            FilledTonalButton(
                                 onClick = { viewModel.updateYtDlpEngine() },
                                 enabled = !isUpdatingEngine,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.borderSubtle)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
                                 if (isUpdatingEngine) {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
                                     Spacer(modifier = Modifier.width(4.dp))
                                 }
-                                Text("Update", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                                Text("Update", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
                             }
                         }
 
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            color = colors.borderSubtle,
-                            thickness = 1.dp
-                        )
+                        SettingsHairline()
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
-                                    "Savyor App Version",
+                                    "Savyor app version",
                                     fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
                                     color = colors.inkPrimary
                                 )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Text(
-                                        text = "v${com.savyor.app.BuildConfig.VERSION_NAME}",
-                                        fontFamily = SavyorMonoFamily,
-                                        fontSize = 12.sp,
-                                        color = colors.inkSecondary
-                                    )
-                                    val (appBadgeText, appBadgeFg, appBadgeBg) = when (appUpdateStatus) {
-                                        "UP_TO_DATE" -> Triple("Up to date", colors.triedFg, colors.triedBg)
-                                        "UPDATE_AVAILABLE" -> Triple(
-                                            "v${availableAppUpdate?.versionName ?: ""} available".trim(),
-                                            colors.unreadFg,
-                                            colors.unreadBg
-                                        )
-                                        "CHECKING" -> Triple("Checking...", colors.unreadFg, colors.unreadBg)
-                                        "DOWNLOADING" -> Triple("Downloading $appUpdateDownloadProgress%", colors.unreadFg, colors.unreadBg)
-                                        "READY_TO_INSTALL" -> Triple("Ready to install", colors.triedFg, colors.triedBg)
-                                        "ERROR" -> Triple("Check failed", colors.errorFg, colors.errorBg)
-                                        else -> Triple("GitHub OTA", colors.inkMuted, colors.surfaceRecessed)
-                                    }
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = appBadgeBg
-                                    ) {
-                                        Text(
-                                            text = appBadgeText,
-                                            fontFamily = SavyorMonoFamily,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = appBadgeFg,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                val appSub = when (appUpdateStatus) {
+                                    "UP_TO_DATE" -> "v${BuildConfig.VERSION_NAME} · Up to date"
+                                    "UPDATE_AVAILABLE" -> "v${BuildConfig.VERSION_NAME} · v${availableAppUpdate?.versionName ?: ""} available"
+                                    "DOWNLOADING" -> "Downloading update $appUpdateDownloadProgress%"
+                                    "READY_TO_INSTALL" -> "Ready to install"
+                                    "ERROR" -> "v${BuildConfig.VERSION_NAME} · Check failed"
+                                    else -> "v${BuildConfig.VERSION_NAME}"
                                 }
+                                Text(
+                                    text = appSub,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
                             }
                             val hasUpdate = availableAppUpdate != null
-                            OutlinedButton(
+                            FilledTonalButton(
                                 onClick = {
-                                    if (hasUpdate) {
-                                        showAppUpdateDialog = true
-                                    } else {
-                                        viewModel.checkForAppUpdate(force = true)
-                                    }
+                                    if (hasUpdate) showAppUpdateDialog = true
+                                    else viewModel.checkForAppUpdate(force = true)
                                 },
                                 enabled = appUpdateStatus != "CHECKING",
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, if (hasUpdate) colors.unreadFg.copy(alpha = 0.5f) else colors.borderSubtle)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
                                 if (appUpdateStatus == "CHECKING" || appUpdateStatus == "DOWNLOADING") {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
@@ -575,358 +665,396 @@ fun SettingsScreen(
                                     "DOWNLOADING" -> "$appUpdateDownloadProgress%"
                                     else -> if (hasUpdate) "Update" else "Check"
                                 }
-                                Text(btnLabel, fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                                Text(btnLabel, fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
                             }
                         }
                     }
                 }
-            }
 
-            // Section 3: Organization & Categories
-            item {
-                SectionLabel("ORGANIZATION")
-                Spacer(modifier = Modifier.height(6.dp))
+                // 4. Organization
+                item {
+                    SectionLabel("Organization")
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                val cardShape = RoundedCornerShape(16.dp)
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .savyorCardBorder(cardShape)
-                        .clickable {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onNavigateToManageCategories()
-                        },
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    MatteSettingsGroup {
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onNavigateToManageCategories()
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                Icons.Outlined.Folder,
-                                contentDescription = null,
-                                tint = colors.inkPrimary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    "Manage Categories",
-                                    fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
-                                    color = colors.inkPrimary
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    Icons.Outlined.Folder,
+                                    contentDescription = null,
+                                    tint = colors.inkPrimary,
+                                    modifier = Modifier.size(20.dp)
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    "Add, rename, and reorder topic tags",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkSecondary
-                                )
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Column {
+                                    Text(
+                                        "Manage categories",
+                                        fontFamily = SavyorSansFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 14.5.sp,
+                                        color = colors.inkPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        "Add, rename, and reorder topics",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkMuted
+                                    )
+                                }
                             }
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.inkMuted)
                         }
-                        Icon(
-                            Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = colors.inkMuted
-                        )
                     }
                 }
-            }
 
-            // Section 4: Backup & Restore (.zip) via SAF
-            item {
-                SectionLabel("BACKUP & RESTORE")
-                Spacer(modifier = Modifier.height(6.dp))
+                // 5. Backup
+                item {
+                    SectionLabel("Backup")
+                    Spacer(modifier = Modifier.height(8.dp))
 
-                val cardShape = RoundedCornerShape(16.dp)
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .savyorCardBorder(cardShape),
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
+                    MatteSettingsGroup {
+                        // Notes only (.zip)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
-                                    "Backup to Google Drive / Files (.zip)",
+                                    "Notes only (.zip)",
                                     fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
                                     color = colors.inkPrimary
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    "Save all notes, categories, and snapshots directly to Google Drive or phone storage",
+                                    "Fast database-only archive for quick reinstall restore",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkSecondary
+                                    color = colors.inkMuted
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = {
+                                    pendingExportIncludeSnapshots = false
+                                    exportBackupLauncher.launch("savyor-notes-${System.currentTimeMillis()}.zip")
+                                },
+                                enabled = !isBackingUp && !isRestoring,
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Export", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
+                            }
+                        }
+
+                        SettingsHairline()
+
+                        // Full backup (.zip)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    "Full backup (.zip)",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    "Database and all WebP snapshots to Drive or Files",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
                                 )
                                 if (lastBackupMs > 0L) {
-                                    Spacer(modifier = Modifier.height(4.dp))
                                     val formattedDate = remember(lastBackupMs) {
                                         java.text.SimpleDateFormat("MMM d, yyyy · h:mm a", java.util.Locale.getDefault())
                                             .format(java.util.Date(lastBackupMs))
                                     }
+                                    Spacer(modifier = Modifier.height(3.dp))
                                     Text(
                                         text = "Last backup: $formattedDate",
-                                        fontFamily = SavyorMonoFamily,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
+                                        style = MaterialTheme.typography.bodySmall,
                                         color = colors.triedFg
                                     )
                                 }
                             }
-                            OutlinedButton(
+                            FilledTonalButton(
                                 onClick = {
-                                    val defaultName = "savyor-backup-${System.currentTimeMillis()}.zip"
-                                    exportBackupLauncher.launch(defaultName)
+                                    pendingExportIncludeSnapshots = true
+                                    exportBackupLauncher.launch("savyor-full-backup-${System.currentTimeMillis()}.zip")
                                 },
                                 enabled = !isBackingUp && !isRestoring,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.borderSubtle)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
                                 if (isBackingUp) {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
                                     Spacer(modifier = Modifier.width(4.dp))
                                 }
-                                Text("Export", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                                Text("Export", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
                             }
                         }
 
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            color = colors.borderSubtle,
-                            thickness = 1.dp
-                        )
+                        SettingsHairline()
 
+                        // Restore from Backup (.zip)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
-                                    "Restore from Backup (.zip)",
+                                    "Restore from backup (.zip)",
                                     fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
                                     color = colors.inkPrimary
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    "Restore notes, categories, and snapshots from a backup archive",
+                                    "Restore notes, categories, and snapshots",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkSecondary
+                                    color = colors.inkMuted
                                 )
                             }
-                            OutlinedButton(
+                            FilledTonalButton(
                                 onClick = {
                                     importBackupLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
                                 },
                                 enabled = !isBackingUp && !isRestoring,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.borderSubtle)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
                                 if (isRestoring) {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
                                     Spacer(modifier = Modifier.width(4.dp))
                                 }
-                                Text("Restore", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                                Text("Restore", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
                             }
                         }
 
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 12.dp),
-                            color = colors.borderSubtle,
-                            thickness = 1.dp
-                        )
+                        SettingsHairline()
 
+                        // Export compressed videos (Favorites / Category)
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !isExportingVideos) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showVideoExportSheet = true
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
-                                    "Export Processing Telemetry (.json)",
+                                    "Export compressed videos",
                                     fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
                                     color = colors.inkPrimary
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    "Export device specs, average stage latencies, and per-reel metrics",
+                                    text = if (isExportingVideos) videoExportProgressText else "Re-fetch Favorites or a category, compress natively, and save .zip",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkSecondary
+                                    color = if (isExportingVideos) colors.unreadFg else colors.inkMuted
                                 )
                             }
-                            OutlinedButton(
+                            if (isExportingVideos) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
+                            } else {
+                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.inkMuted)
+                            }
+                        }
+                    }
+                }
+
+                // 6. Storage
+                item {
+                    SectionLabel("Storage")
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    MatteSettingsGroup {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            StorageRow(label = "Notes & FTS database", bytes = storageStats.dbSizeBytes)
+                            SettingsHairline(modifier = Modifier.padding(vertical = 8.dp))
+                            StorageRow(label = "Visual WebP snapshots", bytes = storageStats.snapshotsSizeBytes)
+                            SettingsHairline(modifier = Modifier.padding(vertical = 8.dp))
+                            StorageRow(
+                                label = "Permanent video storage",
+                                subtitle = "Auto-cleaned after analysis",
+                                bytes = storageStats.videoSizeBytes
+                            )
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            FilledTonalButton(
+                                onClick = { showClearSnapshotsDialog = true },
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = colors.errorBg,
+                                    contentColor = colors.errorFg
+                                ),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Clear snapshots cache", fontFamily = SavyorSansFamily, fontSize = 12.5.sp)
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "Clears key-moment frames only. Cover thumbnails are always preserved.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted
+                            )
+                        }
+                    }
+                }
+
+                // 7. Device
+                item {
+                    SectionLabel("Device")
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    val (oemTitle, oemGuidance) = remember { oemBatteryGuidance() }
+                    MatteSettingsGroup {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null, tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    oemTitle,
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = oemGuidance,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            FilledTonalButton(
+                                onClick = {
+                                    try {
+                                        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                                            data = Uri.fromParts("package", context.packageName, null)
+                                        }
+                                        context.startActivity(intent)
+                                    } catch (_: Exception) {
+                                        context.startActivity(Intent(Settings.ACTION_SETTINGS))
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Open app settings", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
+                            }
+                        }
+                    }
+                }
+
+                // 8. Diagnostics (quiet bottom section)
+                item {
+                    SectionLabel("Diagnostics")
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    MatteSettingsGroup {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Share anonymous diagnostics",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Sends only crash codes, model fallbacks, and stage timings — never Reel links, notes, or API keys",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Switch(
+                                checked = shareAnonymousDiagnostics,
+                                onCheckedChange = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.setShareAnonymousDiagnostics(it)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = colors.ctaFg,
+                                    checkedTrackColor = colors.ctaBg
+                                )
+                            )
+                        }
+
+                        SettingsHairline()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    "Export processing telemetry (.json)",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    "Save local stage timings and device specs",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            FilledTonalButton(
                                 onClick = {
                                     exportTelemetryLauncher.launch("savyor-telemetry-${System.currentTimeMillis()}.json")
                                 },
                                 enabled = !isExportingTelemetry,
-                                shape = RoundedCornerShape(10.dp),
-                                border = BorderStroke(1.dp, colors.borderSubtle)
+                                shape = RoundedCornerShape(10.dp)
                             ) {
                                 if (isExportingTelemetry) {
                                     CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
                                     Spacer(modifier = Modifier.width(4.dp))
                                 }
-                                Text("Export", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                                Text("Export", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
                             }
                         }
                     }
                 }
             }
-
-            // Section 5: OEM-Aware Device Optimization
-            item {
-                SectionLabel("DEVICE OPTIMIZATION")
-                Spacer(modifier = Modifier.height(6.dp))
-
-                val (oemTitle, oemGuidance) = remember { oemBatteryGuidance() }
-                val cardShape = RoundedCornerShape(16.dp)
-
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .savyorCardBorder(cardShape),
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null, tint = colors.inkPrimary)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                oemTitle,
-                                fontFamily = SavyorSansFamily,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 14.sp,
-                                color = colors.inkPrimary
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = oemGuidance,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkSecondary,
-                            lineHeight = 17.sp
-                        )
-                        Spacer(modifier = Modifier.height(12.dp))
-                        OutlinedButton(
-                            onClick = {
-                                try {
-                                    val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                                        data = Uri.fromParts("package", context.packageName, null)
-                                    }
-                                    context.startActivity(intent)
-                                } catch (e: Exception) {
-                                    context.startActivity(Intent(Settings.ACTION_SETTINGS))
-                                }
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.borderSubtle)
-                        ) {
-                            Text("Open App Settings", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
-                        }
-                    }
-                }
-            }
-
-            // Section 6: Storage Breakdown
-            item {
-                SectionLabel("STORAGE BREAKDOWN")
-                Spacer(modifier = Modifier.height(6.dp))
-
-                val cardShape = RoundedCornerShape(16.dp)
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .savyorCardBorder(cardShape),
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(containerColor = colors.surfaceCard),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-                ) {
-                    Column(modifier = Modifier.padding(16.dp)) {
-                        StorageRow(label = "Notes & FTS Database", bytes = storageStats.dbSizeBytes)
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 8.dp),
-                            color = colors.borderSubtle,
-                            thickness = 1.dp
-                        )
-                        StorageRow(label = "Visual WebP Snapshots", bytes = storageStats.snapshotsSizeBytes)
-                        HorizontalDivider(
-                            modifier = Modifier.padding(vertical = 8.dp),
-                            color = colors.borderSubtle,
-                            thickness = 1.dp
-                        )
-                        StorageRow(
-                            label = "Permanent Video Storage",
-                            subtitle = "Auto-cleaned after analysis",
-                            bytes = storageStats.videoSizeBytes
-                        )
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        OutlinedButton(
-                            onClick = { viewModel.clearSnapshots() },
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.errorFg),
-                            shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, colors.errorFg.copy(alpha = 0.45f))
-                        ) {
-                            Text("Clear Snapshots Cache", fontFamily = SavyorSansFamily, fontSize = 12.sp)
-                        }
-                    }
-                }
-            }
-        }
-
-        // Top Status-Bar Fade Scrim
-        TopStatusBarScrim(statusBarTop = statusBarTop)
-
-        // Floating Liquid Crystal Header Capsule
-        val capsuleShape = RoundedCornerShape(29.dp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 12.dp, end = 12.dp, top = 6.dp)
-                .height(56.dp)
-                .savyorLiquidCrystal(tier = CrystalTier.CHROME, shape = capsuleShape)
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            CrystalIconWell(
-                icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                contentDescription = "Back",
-                size = 36.dp,
-                onClick = onNavigateBack
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Text(
-                text = "Settings",
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.inkPrimary
-            )
         }
 
         SnackbarHost(
@@ -935,6 +1063,227 @@ fun SettingsScreen(
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
                 .padding(bottom = 16.dp)
+        )
+    }
+
+    // AI Model Selector Matte Bottom Sheet
+    if (showModelSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showModelSheet = false },
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            containerColor = colors.surfaceElevated,
+            scrimColor = Color.Black.copy(alpha = 0.45f),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 10.dp, bottom = 6.dp)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(colors.inkMuted.copy(alpha = 0.35f))
+                )
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "AI model",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.inkPrimary
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                GeminiModelOption.entries.forEach { option ->
+                    val selected = geminiModel == option
+                    val subtitle = when (option) {
+                        GeminiModelOption.AUTO -> "Smart fallback across Gemini Flash models"
+                        GeminiModelOption.GEMINI_3_8_FLASH -> "Best multimodal quality & speed"
+                        GeminiModelOption.GEMINI_3_5_FLASH_LITE -> "Fastest & lightest quota usage"
+                    }
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            viewModel.setGeminiModel(option)
+                            showModelSheet = false
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) colors.surfaceCard else Color.Transparent,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = option.displayName,
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Text(
+                                    text = subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = colors.inkPrimary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Clear Snapshots Confirmation (Clarifies Cover Thumbnails Preserved)
+    if (showClearSnapshotsDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearSnapshotsDialog = false },
+            containerColor = colors.surfaceElevated,
+            title = {
+                Text("Clear snapshots cache?", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
+            },
+            text = {
+                Text(
+                    "This removes extracted key-moment frames to free space. Your cover thumbnails and notes are always preserved.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.clearSnapshots()
+                        showClearSnapshotsDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.errorFg, contentColor = Color.White),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text("Clear moments", fontFamily = SavyorSansFamily)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearSnapshotsDialog = false }) {
+                    Text("Cancel", fontFamily = SavyorSansFamily, color = colors.inkSecondary)
+                }
+            }
+        )
+    }
+
+    // Export Compressed Videos Sheet (Favorites / Category)
+    if (showVideoExportSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showVideoExportSheet = false },
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            containerColor = colors.surfaceElevated,
+            scrimColor = Color.Black.copy(alpha = 0.45f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Export compressed videos",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.inkPrimary
+                )
+                Text(
+                    text = "Choose a group to re-fetch, compress with native MediaCodec, and save as a .zip.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Surface(
+                    onClick = {
+                        pendingVideoExportFavorites = true
+                        pendingVideoExportCategory = null
+                        showVideoExportSheet = false
+                        exportVideoZipLauncher.launch("savyor-favorites-videos-${System.currentTimeMillis()}.zip")
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.surfaceCard,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Starred favorites",
+                            fontFamily = SavyorSansFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 14.sp,
+                            color = colors.inkPrimary
+                        )
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.inkMuted)
+                    }
+                }
+
+                categories.forEach { cat ->
+                    Surface(
+                        onClick = {
+                            pendingVideoExportFavorites = false
+                            pendingVideoExportCategory = cat.name
+                            showVideoExportSheet = false
+                            val safe = cat.name.lowercase().replace(Regex("[^a-z0-9]+"), "-")
+                            exportVideoZipLauncher.launch("savyor-$safe-videos-${System.currentTimeMillis()}.zip")
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceCard,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = cat.name,
+                                fontFamily = SavyorSansFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 14.sp,
+                                color = colors.inkPrimary
+                            )
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.inkMuted)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showBulkImportSheet) {
+        BulkImportSheet(
+            discoveredItems = discoveredImportItems,
+            onPickExportFile = {
+                bulkImportFileLauncher.launch(arrayOf("application/zip", "application/json", "text/html", "*/*"))
+            },
+            onScanPastedUrls = { viewModel.discoverBulkImportFromText(it) },
+            onStartImport = { viewModel.startBulkImport(it) },
+            onClearDiscovered = { viewModel.clearDiscoveredImportItems() },
+            onDismiss = { showBulkImportSheet = false }
         )
     }
 
@@ -960,16 +1309,12 @@ fun SettingsScreen(
             onDismissRequest = { showApiKeyDialog = false },
             containerColor = colors.surfaceElevated,
             title = {
-                Text(
-                    "Gemini API Key",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.inkPrimary
-                )
+                Text("Gemini API key", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
             },
             text = {
                 Column {
                     Text(
-                        "Enter your Google AI Studio Gemini API key. Stored securely in Android Keystore encrypted storage and never leaves your device.",
+                        "Stored securely in Android Keystore encrypted storage and never leaves your device.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary
                     )
@@ -993,10 +1338,7 @@ fun SettingsScreen(
                         trailingIcon = {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 if (keyInput.isNotEmpty()) {
-                                    IconButton(
-                                        onClick = { showKeyPlaintext = !showKeyPlaintext },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
+                                    IconButton(onClick = { showKeyPlaintext = !showKeyPlaintext }, modifier = Modifier.size(32.dp)) {
                                         Icon(
                                             imageVector = if (showKeyPlaintext) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
                                             contentDescription = if (showKeyPlaintext) "Hide key" else "Show key",
@@ -1004,19 +1346,8 @@ fun SettingsScreen(
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
-                                    IconButton(
-                                        onClick = {
-                                            keyInput = ""
-                                            keyError = null
-                                        },
-                                        modifier = Modifier.size(32.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Clear,
-                                            contentDescription = "Clear input",
-                                            tint = colors.inkSecondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                    IconButton(onClick = { keyInput = ""; keyError = null }, modifier = Modifier.size(32.dp)) {
+                                        Icon(Icons.Default.Clear, contentDescription = "Clear input", tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
                                     }
                                 } else {
                                     IconButton(
@@ -1029,12 +1360,7 @@ fun SettingsScreen(
                                         },
                                         modifier = Modifier.size(32.dp)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.ContentPaste,
-                                            contentDescription = "Paste API key",
-                                            tint = colors.inkSecondary,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                        Icon(Icons.Outlined.ContentPaste, contentDescription = "Paste API key", tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
                                     }
                                 }
                             }
@@ -1044,11 +1370,7 @@ fun SettingsScreen(
                     )
                     if (keyError != null) {
                         Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = keyError!!,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.errorFg
-                        )
+                        Text(text = keyError!!, style = MaterialTheme.typography.bodySmall, color = colors.errorFg)
                     }
                     if (initialKey.isNotBlank()) {
                         Spacer(modifier = Modifier.height(6.dp))
@@ -1059,12 +1381,7 @@ fun SettingsScreen(
                             },
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                         ) {
-                            Text(
-                                "Remove saved key",
-                                fontFamily = SavyorSansFamily,
-                                fontSize = 12.sp,
-                                color = colors.errorFg
-                            )
+                            Text("Remove saved key", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.errorFg)
                         }
                     }
                 }
@@ -1072,13 +1389,10 @@ fun SettingsScreen(
             confirmButton = {
                 Button(
                     onClick = { submitKey() },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.ctaBg,
-                        contentColor = colors.ctaFg
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.ctaBg, contentColor = colors.ctaFg),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Save & Test", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
+                    Text("Save & Test", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
                 }
             },
             dismissButton = {
@@ -1099,42 +1413,22 @@ fun SettingsScreen(
             onDismissRequest = { if (!isDownloading) showAppUpdateDialog = false },
             containerColor = colors.surfaceElevated,
             title = {
-                Text(
-                    "Savyor v${info.versionName} Available",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.inkPrimary
-                )
+                Text("Savyor v${info.versionName} Available", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
             },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        "Package: ${info.asset.name} ($mb MB)",
-                        fontFamily = SavyorMonoFamily,
-                        fontSize = 11.sp,
-                        color = colors.inkMuted
-                    )
+                    Text("Package: ${info.asset.name} ($mb MB)", style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
                     if (info.releaseNotes.isNotBlank()) {
-                        Text(
-                            text = info.releaseNotes,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkSecondary,
-                            maxLines = 8
-                        )
+                        Text(text = info.releaseNotes, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary, maxLines = 8)
                     }
                     if (isDownloading) {
-                        Spacer(modifier = Modifier.height(4.dp))
                         LinearProgressIndicator(
                             progress = { (appUpdateDownloadProgress / 100f).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(4.dp)),
                             color = colors.unreadFg,
-                            trackColor = colors.borderSubtle
+                            trackColor = colors.surfaceRecessed
                         )
-                        Text(
-                            "Downloading update... $appUpdateDownloadProgress%",
-                            fontFamily = SavyorSansFamily,
-                            fontSize = 11.5.sp,
-                            color = colors.inkMuted
-                        )
+                        Text("Downloading update... $appUpdateDownloadProgress%", style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
                     }
                 }
             },
@@ -1142,20 +1436,17 @@ fun SettingsScreen(
                 Button(
                     onClick = { viewModel.downloadAndInstallAppUpdate() },
                     enabled = !isDownloading,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.ctaBg,
-                        contentColor = colors.ctaFg
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.ctaBg, contentColor = colors.ctaFg),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
                         when {
                             isDownloading -> "Downloading..."
-                            isReady -> "Install Update"
-                            else -> "Download & Install"
+                            isReady -> "Install update"
+                            else -> "Download & install"
                         },
                         fontFamily = SavyorSansFamily,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Medium
                     )
                 }
             },
@@ -1171,12 +1462,78 @@ fun SettingsScreen(
 }
 
 @Composable
+private fun QuotaCircularRing(remainingPercent: Int) {
+    val colors = LocalSavyorColors.current
+    val clamped = remainingPercent.coerceIn(0, 100)
+    val fraction = clamped / 100f
+    val ringColor = when {
+        clamped <= 0 -> colors.errorFg
+        clamped < 25 -> colors.reviewedFg
+        else -> colors.inkPrimary
+    }
+    Box(
+        modifier = Modifier.size(48.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val strokePx = 3.5.dp.toPx()
+            drawArc(
+                color = colors.inkMuted.copy(alpha = 0.2f),
+                startAngle = 0f,
+                sweepAngle = 360f,
+                useCenter = false,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+            drawArc(
+                color = ringColor,
+                startAngle = -90f,
+                sweepAngle = 360f * fraction,
+                useCenter = false,
+                style = Stroke(width = strokePx, cap = StrokeCap.Round)
+            )
+        }
+        Text(
+            text = "$clamped%",
+            fontFamily = SavyorSansFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 11.5.sp,
+            color = ringColor
+        )
+    }
+}
+
+@Composable
+private fun MatteSettingsGroup(
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val colors = LocalSavyorColors.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceCard,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth(), content = content)
+    }
+}
+
+@Composable
+private fun SettingsHairline(modifier: Modifier = Modifier) {
+    val colors = LocalSavyorColors.current
+    HorizontalDivider(
+        modifier = modifier.padding(horizontal = 16.dp),
+        color = colors.hairlineSubtle,
+        thickness = 0.5.dp
+    )
+}
+
+@Composable
 private fun SectionLabel(text: String) {
     val colors = LocalSavyorColors.current
     Text(
         text = text,
         style = MaterialTheme.typography.labelSmall,
-        color = colors.inkMuted
+        color = colors.inkMuted,
+        modifier = Modifier.padding(horizontal = 4.dp)
     )
 }
 
@@ -1184,20 +1541,20 @@ private fun oemBatteryGuidance(): Pair<String, String> {
     val manufacturer = Build.MANUFACTURER.lowercase()
     return when {
         manufacturer.contains("samsung") -> {
-            "Samsung One UI Background Processing" to
-                "To let Savyor finish reel analysis when your screen is off, set App Battery usage to 'Unrestricted' in Samsung One UI app settings."
+            "Samsung One UI background processing" to
+                "Set App Battery usage to 'Unrestricted' so reel analysis finishes when your screen is off."
         }
         manufacturer.contains("xiaomi") || manufacturer.contains("redmi") || manufacturer.contains("poco") -> {
-            "Xiaomi / HyperOS Background Processing" to
-                "To prevent HyperOS from pausing reel analysis in the background, set Battery saver to 'No restrictions' and enable Autostart in App settings."
+            "Xiaomi / HyperOS background processing" to
+                "Set Battery saver to 'No restrictions' and enable Autostart in App settings."
         }
         manufacturer.contains("oneplus") || manufacturer.contains("oppo") || manufacturer.contains("realme") -> {
-            "OxygenOS / ColorOS Background Processing" to
-                "To allow reel analysis while the screen is off, allow 'Background activity' under Battery usage in App settings."
+            "OxygenOS / ColorOS background processing" to
+                "Allow 'Background activity' under Battery usage in App settings."
         }
         else -> {
-            "Android Background Processing" to
-                "To allow Savyor to finish reel analysis when your screen is off, set Battery optimization to 'Unrestricted' in App settings."
+            "Android background processing" to
+                "Set Battery optimization to 'Unrestricted' in App settings so analysis finishes reliably."
         }
     }
 }
@@ -1225,7 +1582,7 @@ fun StorageRow(
             Text(
                 text = label,
                 fontFamily = SavyorSansFamily,
-                fontSize = 13.sp,
+                fontSize = 13.5.sp,
                 fontWeight = FontWeight.Medium,
                 color = colors.inkPrimary
             )
@@ -1234,16 +1591,15 @@ fun StorageRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
-                    fontSize = 11.sp,
-                    color = colors.inkSecondary
+                    color = colors.inkMuted
                 )
             }
         }
         Text(
             text = "${"%.2f".format(mb)} MB",
-            fontFamily = SavyorMonoFamily,
+            fontFamily = SavyorSansFamily,
             fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             color = if (bytes == 0L) colors.triedFg else colors.inkPrimary
         )
     }

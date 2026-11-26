@@ -3,7 +3,6 @@ package com.savyor.app.ui.screens.categories
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -15,6 +14,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.DragHandle
@@ -34,8 +34,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.savyor.app.R
 import com.savyor.app.data.local.entity.CategoryEntity
-import com.savyor.app.ui.screens.library.CrystalIconWell
-import com.savyor.app.ui.screens.library.SavyorPrimaryPillFab
 import com.savyor.app.ui.theme.*
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -69,7 +67,6 @@ fun ManageCategoriesScreen(
         val currentIdx = orderedList.indexOfFirst { it.category.id == id }
         if (currentIdx < 0) return
 
-        // Header item takes lazy index 0, categories start at index 1
         val visibleItems = listState.layoutInfo.visibleItemsInfo
         val currentItemInfo = visibleItems.firstOrNull { it.key == id } ?: return
         val itemHeight = currentItemInfo.size.toFloat().coerceAtLeast(1f)
@@ -111,7 +108,6 @@ fun ManageCategoriesScreen(
         }
     }
 
-    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Box(
@@ -119,166 +115,207 @@ fun ManageCategoriesScreen(
             .fillMaxSize()
             .background(colors.bgCanvas)
     ) {
-        LazyColumn(
-            state = listState,
-            userScrollEnabled = draggingCategoryId == null,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                top = statusBarTop + 76.dp,
-                bottom = navBarBottom + 104.dp,
-                start = 16.dp,
-                end = 16.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            item(key = "header_subtitle") {
-                Column(modifier = Modifier.padding(bottom = 4.dp)) {
-                    Text(
-                        text = "LIBRARY TOPICS",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.inkMuted
-                    )
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = "Drag handles or long-press to reorder topics, or edit custom ones",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary
-                    )
-                }
-            }
-
-            itemsIndexed(orderedList, key = { _, item -> item.category.id }) { _, item ->
-                val category = item.category
-                val isOther = category.name.equals("Other", ignoreCase = true)
-                val isDragging = draggingCategoryId == category.id
-                val dragScale by animateFloatAsState(
-                    targetValue = if (isDragging) 1.02f else 1f,
-                    animationSpec = spring(stiffness = Spring.StiffnessMedium),
-                    label = "cat_row_drag_scale"
-                )
-                val cardShape = RoundedCornerShape(14.dp)
-
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .zIndex(if (isDragging) 1f else 0f)
-                        .then(
-                            if (isDragging) Modifier
-                            else Modifier.animateItemPlacement(spring(stiffness = Spring.StiffnessMediumLow))
-                        )
-                        .graphicsLayer {
-                            translationY = if (isDragging) dragOffsetY else 0f
-                            scaleX = dragScale
-                            scaleY = dragScale
-                        }
-                        .pointerInput(category.id) {
-                            detectDragGesturesAfterLongPress(
-                                onDragStart = { onStartDrag(category.id) },
-                                onDrag = { change, dragAmount ->
-                                    change.consume()
-                                    onDragDelta(category.id, dragAmount.y)
-                                },
-                                onDragEnd = { onFinishDrag() },
-                                onDragCancel = { onCancelDrag() }
-                            )
-                        }
-                        .savyorCardBorder(cardShape),
-                    shape = cardShape,
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (isDragging) colors.surfaceElevated else colors.surfaceCard
-                    ),
-                    elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 8.dp else 0.dp)
+        Scaffold(
+            containerColor = colors.bgCanvas,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                // Pinned solid top bar
+                Surface(
+                    color = colors.bgCanvas,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .statusBarsPadding()
+                            .height(54.dp)
+                            .padding(horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.DragHandle,
-                            contentDescription = "Reorder ${category.name}",
-                            tint = if (isDragging) colors.inkPrimary else colors.inkMuted,
-                            modifier = Modifier
-                                .size(24.dp)
-                                .pointerInput(category.id) {
-                                    detectDragGestures(
-                                        onDragStart = { onStartDrag(category.id) },
-                                        onDrag = { change, dragAmount ->
-                                            change.consume()
-                                            onDragDelta(category.id, dragAmount.y)
-                                        },
-                                        onDragEnd = { onFinishDrag() },
-                                        onDragCancel = { onCancelDrag() }
-                                    )
-                                }
-                        )
-
-                        Spacer(modifier = Modifier.width(10.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = category.name,
-                                    fontFamily = SavyorSansFamily,
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.inkPrimary
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(onClick = onNavigateBack) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = colors.inkPrimary
                                 )
-                                if (category.isDefault) {
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = colors.surfaceRecessed
-                                    ) {
-                                        Text(
-                                            text = if (isOther) "Fallback" else "Default",
-                                            fontFamily = SavyorMonoFamily,
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = colors.inkMuted,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
                             }
-                            Spacer(modifier = Modifier.height(2.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = pluralStringResource(R.plurals.saved_reels_count, item.reelCount, item.reelCount),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary
+                                text = "Manage Categories",
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = colors.inkPrimary
                             )
                         }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            LazyColumn(
+                state = listState,
+                userScrollEnabled = draggingCategoryId == null,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    top = innerPadding.calculateTopPadding() + 8.dp,
+                    bottom = navBarBottom + 104.dp,
+                    start = 16.dp,
+                    end = 16.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                item(key = "header_subtitle") {
+                    Column(modifier = Modifier.padding(bottom = 4.dp)) {
+                        Text(
+                            text = "Topics",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted
+                        )
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = "Drag handles or long-press to reorder topics, or rename custom ones",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary
+                        )
+                    }
+                }
 
-                        if (!isOther) {
-                            IconButton(
-                                onClick = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    editingCategory = category
-                                },
-                                modifier = Modifier.size(36.dp)
-                            ) {
-                                Icon(
-                                    Icons.Outlined.Edit,
-                                    contentDescription = "Rename category",
-                                    tint = colors.inkSecondary,
-                                    modifier = Modifier.size(16.dp)
+                itemsIndexed(orderedList, key = { _, item -> item.category.id }) { _, item ->
+                    val category = item.category
+                    val isOther = category.name.equals("Other", ignoreCase = true)
+                    val isDragging = draggingCategoryId == category.id
+                    val dragScale by animateFloatAsState(
+                        targetValue = if (isDragging) 1.02f else 1f,
+                        animationSpec = spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        ),
+                        label = "cat_row_drag_scale"
+                    )
+
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .zIndex(if (isDragging) 1f else 0f)
+                            .then(
+                                if (isDragging) Modifier
+                                else Modifier.animateItemPlacement(
+                                    spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )
+                            )
+                            .graphicsLayer {
+                                translationY = if (isDragging) dragOffsetY else 0f
+                                scaleX = dragScale
+                                scaleY = dragScale
+                            }
+                            .pointerInput(category.id) {
+                                detectDragGesturesAfterLongPress(
+                                    onDragStart = { onStartDrag(category.id) },
+                                    onDrag = { change, dragAmount ->
+                                        change.consume()
+                                        onDragDelta(category.id, dragAmount.y)
+                                    },
+                                    onDragEnd = { onFinishDrag() },
+                                    onDragCancel = { onCancelDrag() }
+                                )
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (isDragging) colors.surfaceElevated else colors.surfaceCard,
+                        shadowElevation = if (isDragging) 6.dp else 0.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.DragHandle,
+                                contentDescription = "Reorder ${category.name}",
+                                tint = if (isDragging) colors.inkPrimary else colors.inkMuted,
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .pointerInput(category.id) {
+                                        detectDragGestures(
+                                            onDragStart = { onStartDrag(category.id) },
+                                            onDrag = { change, dragAmount ->
+                                                change.consume()
+                                                onDragDelta(category.id, dragAmount.y)
+                                            },
+                                            onDragEnd = { onFinishDrag() },
+                                            onDragCancel = { onCancelDrag() }
+                                        )
+                                    }
+                            )
+
+                            Spacer(modifier = Modifier.width(10.dp))
+
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = category.name,
+                                        fontFamily = SavyorSansFamily,
+                                        fontSize = 14.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.inkPrimary
+                                    )
+                                    if (category.isDefault) {
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = colors.surfaceRecessed
+                                        ) {
+                                            Text(
+                                                text = if (isOther) "Fallback" else "Default",
+                                                fontFamily = SavyorSansFamily,
+                                                fontSize = 10.5.sp,
+                                                color = colors.inkMuted,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = pluralStringResource(R.plurals.saved_reels_count, item.reelCount, item.reelCount),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
                                 )
                             }
-                            if (!category.isDefault) {
+
+                            if (!isOther) {
                                 IconButton(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        deletingCategory = item
+                                        editingCategory = category
                                     },
                                     modifier = Modifier.size(36.dp)
                                 ) {
                                     Icon(
-                                        Icons.Outlined.Delete,
-                                        contentDescription = "Delete category",
-                                        tint = colors.errorFg,
+                                        Icons.Outlined.Edit,
+                                        contentDescription = "Rename category",
+                                        tint = colors.inkSecondary,
                                         modifier = Modifier.size(16.dp)
                                     )
+                                }
+                                if (!category.isDefault) {
+                                    IconButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            deletingCategory = item
+                                        },
+                                        modifier = Modifier.size(36.dp)
+                                    ) {
+                                        Icon(
+                                            Icons.Outlined.Delete,
+                                            contentDescription = "Delete category",
+                                            tint = colors.errorFg,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -287,65 +324,36 @@ fun ManageCategoriesScreen(
             }
         }
 
-        // Top Status-Bar Fade Scrim
-        TopStatusBarScrim(statusBarTop = statusBarTop)
-
-        // Floating Liquid Crystal Header Capsule
-        val capsuleShape = RoundedCornerShape(29.dp)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(start = 12.dp, end = 12.dp, top = 6.dp)
-                .height(56.dp)
-                .savyorLiquidCrystal(tier = CrystalTier.CHROME, shape = capsuleShape)
-                .padding(horizontal = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                CrystalIconWell(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
-                    size = 36.dp,
-                    onClick = onNavigateBack
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Text(
-                    text = "Manage Categories",
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = colors.inkPrimary
-                )
-            }
-
-            Surface(
-                shape = RoundedCornerShape(10.dp),
-                color = colors.surfaceRecessed,
-                border = BorderStroke(1.dp, colors.borderSubtle)
-            ) {
-                Text(
-                    text = "${categoriesWithCounts.size}",
-                    fontFamily = SavyorMonoFamily,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = colors.inkMuted,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
-            }
-        }
-
-        // Pinned Bottom + Add Topic Pill FAB
-        SavyorPrimaryPillFab(
-            text = "Add Topic",
+        // Matte Add Topic Pill Button
+        Surface(
             onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 showAddDialog = true
             },
+            shape = RoundedCornerShape(26.dp),
+            color = colors.ctaBg,
+            contentColor = colors.ctaFg,
+            shadowElevation = 4.dp,
             modifier = Modifier
-                .align(Alignment.BottomEnd)
+                .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(end = 16.dp, bottom = 16.dp)
-        )
+                .padding(bottom = 16.dp)
+                .height(48.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(horizontal = 20.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Add Topic",
+                    fontFamily = SavyorSansFamily,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
 
         SnackbarHost(
             hostState = snackbarHostState,
@@ -356,25 +364,19 @@ fun ManageCategoriesScreen(
         )
     }
 
-    // Dialog: Add Category
     if (showAddDialog) {
         var newName by remember { mutableStateOf("") }
-
         AlertDialog(
             onDismissRequest = { showAddDialog = false },
             containerColor = colors.surfaceElevated,
             title = {
-                Text(
-                    text = "New Category",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.inkPrimary
-                )
+                Text("New Category", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
             },
             text = {
                 OutlinedTextField(
                     value = newName,
                     onValueChange = { newName = it },
-                    label = { Text("Category Name", fontFamily = SavyorSansFamily, fontSize = 12.sp) },
+                    label = { Text("Category name", fontFamily = SavyorSansFamily, fontSize = 12.sp) },
                     placeholder = { Text("e.g. Photography", fontSize = 13.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
@@ -389,13 +391,10 @@ fun ManageCategoriesScreen(
                             showAddDialog = false
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.ctaBg,
-                        contentColor = colors.ctaFg
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.ctaBg, contentColor = colors.ctaFg),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Create", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
+                    Text("Create", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
                 }
             },
             dismissButton = {
@@ -406,18 +405,13 @@ fun ManageCategoriesScreen(
         )
     }
 
-    // Dialog: Rename Category
     editingCategory?.let { cat ->
         var renameInput by remember { mutableStateOf(cat.name) }
         AlertDialog(
             onDismissRequest = { editingCategory = null },
             containerColor = colors.surfaceElevated,
             title = {
-                Text(
-                    text = "Rename Category",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.inkPrimary
-                )
+                Text("Rename Category", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
             },
             text = {
                 Column {
@@ -444,13 +438,10 @@ fun ManageCategoriesScreen(
                             editingCategory = null
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.ctaBg,
-                        contentColor = colors.ctaFg
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.ctaBg, contentColor = colors.ctaFg),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Rename", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
+                    Text("Rename", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
                 }
             },
             dismissButton = {
@@ -461,25 +452,19 @@ fun ManageCategoriesScreen(
         )
     }
 
-    // Dialog: Delete Category Confirmation
     deletingCategory?.let { item ->
         val cat = item.category
         AlertDialog(
             onDismissRequest = { deletingCategory = null },
             containerColor = colors.surfaceElevated,
             title = {
-                Text(
-                    text = "Delete \"${cat.name}\"?",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.errorFg
-                )
+                Text("Delete \"${cat.name}\"?", style = MaterialTheme.typography.titleLarge, color = colors.errorFg)
             },
             text = {
                 val countText = pluralStringResource(R.plurals.saved_reels_count, item.reelCount, item.reelCount)
                 Text(
                     text = "This category currently has $countText.\n\nDeleting it will safely move those reels to \"Other\". Your reels and notes will not be deleted.",
                     style = MaterialTheme.typography.bodyMedium,
-                    fontSize = 13.5.sp,
                     color = colors.inkSecondary
                 )
             },
@@ -489,13 +474,10 @@ fun ManageCategoriesScreen(
                         viewModel.deleteCategory(cat.name)
                         deletingCategory = null
                     },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.errorFg,
-                        contentColor = Color.White
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.errorFg, contentColor = Color.White),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Delete & Reassign", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
+                    Text("Delete & Reassign", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
                 }
             },
             dismissButton = {

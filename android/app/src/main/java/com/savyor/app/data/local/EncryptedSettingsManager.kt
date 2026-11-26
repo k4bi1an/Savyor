@@ -44,6 +44,9 @@ class EncryptedSettingsManager(private val context: Context) {
         private const val KEY_GEMINI_MODEL_MODE = "gemini_model_mode"
         private const val KEY_LAST_APP_UPDATE_CHECK_MS = "last_app_update_check_ms"
         private const val KEY_DISMISSED_APP_UPDATE_VERSION = "dismissed_app_update_version"
+        private const val KEY_SHOW_USE_WHEN_CUES = "show_use_when_cues"
+        private const val KEY_HAS_COMPLETED_ONBOARDING = "has_completed_onboarding"
+        private const val KEY_SHARE_ANONYMOUS_DIAGNOSTICS = "share_anonymous_diagnostics"
     }
 
     var geminiApiKey: String
@@ -79,7 +82,14 @@ class EncryptedSettingsManager(private val context: Context) {
         set(value) = prefs.edit().putString(KEY_LIBRARY_SORT_ORDER, value).apply()
 
     var themeMode: String
-        get() = prefs.getString(KEY_THEME_MODE, "SYSTEM") ?: "SYSTEM"
+        get() {
+            val raw = prefs.getString(KEY_THEME_MODE, "SYSTEM") ?: "SYSTEM"
+            return when (raw.uppercase()) {
+                "OBSIDIAN" -> "DARK"
+                "PORCELAIN" -> "LIGHT"
+                else -> raw
+            }
+        }
         set(value) = prefs.edit().putString(KEY_THEME_MODE, value).apply()
 
     var ytDlpInstalledVersion: String
@@ -99,8 +109,14 @@ class EncryptedSettingsManager(private val context: Context) {
         set(value) = prefs.edit().putString(KEY_YTDLP_UPDATE_STATUS, value).apply()
 
     var geminiModelMode: String
-        get() = prefs.getString(KEY_GEMINI_MODEL_MODE, "AUTO") ?: "AUTO"
-        set(value) = prefs.edit().putString(KEY_GEMINI_MODEL_MODE, value).apply()
+        get() {
+            val raw = prefs.getString(KEY_GEMINI_MODEL_MODE, "AUTO") ?: "AUTO"
+            return if (raw.equals("gemini-4-hydrogen", ignoreCase = true)) "AUTO" else raw
+        }
+        set(value) {
+            val sanitized = if (value.equals("gemini-4-hydrogen", ignoreCase = true)) "AUTO" else value
+            prefs.edit().putString(KEY_GEMINI_MODEL_MODE, sanitized).apply()
+        }
 
     var lastAppUpdateCheckMs: Long
         get() = prefs.getLong(KEY_LAST_APP_UPDATE_CHECK_MS, 0L)
@@ -109,6 +125,18 @@ class EncryptedSettingsManager(private val context: Context) {
     var dismissedAppUpdateVersion: String
         get() = prefs.getString(KEY_DISMISSED_APP_UPDATE_VERSION, "") ?: ""
         set(value) = prefs.edit().putString(KEY_DISMISSED_APP_UPDATE_VERSION, value).apply()
+
+    var showUseWhenCues: Boolean
+        get() = prefs.getBoolean(KEY_SHOW_USE_WHEN_CUES, false)
+        set(value) = prefs.edit().putBoolean(KEY_SHOW_USE_WHEN_CUES, value).apply()
+
+    var hasCompletedOnboarding: Boolean
+        get() = prefs.getBoolean(KEY_HAS_COMPLETED_ONBOARDING, false)
+        set(value) = prefs.edit().putBoolean(KEY_HAS_COMPLETED_ONBOARDING, value).apply()
+
+    var shareAnonymousDiagnostics: Boolean
+        get() = prefs.getBoolean(KEY_SHARE_ANONYMOUS_DIAGNOSTICS, false)
+        set(value) = prefs.edit().putBoolean(KEY_SHARE_ANONYMOUS_DIAGNOSTICS, value).apply()
 
     fun isApiKeyConfigured(): Boolean = geminiApiKey.isNotBlank()
 
