@@ -53,6 +53,36 @@ class YtDlpAndPromptTest {
     }
 
     @Test
+    fun testCleanYtDlpErrorAndEmbedHtmlMediaExtractors() {
+        val cleaned = YtDlpEngine.cleanYtDlpErrorMessage(
+            "WARNING: ffmpeg-location /data/app/lib/arm64/libffmpeg.so does not exist. Please install ffmpeg.\nERROR: [Instagram] XYZ: Post requires login"
+        )
+        assertFalse(cleaned.contains("ffmpeg-location", ignoreCase = true))
+        assertTrue(cleaned.contains("Post requires login"))
+
+        val htmlWithEmbedAndReversedMeta = """
+            <html>
+              <head>
+                <meta content="https://scontent.cdninstagram.com/v/cover_reversed.jpg?stp=dst" property="og:image" />
+                <meta content="Quick tutorial caption" property="og:description" />
+              </head>
+              <body>
+                <img class="EmbeddedMediaImage" src="https://scontent.cdninstagram.com/v/slide_1.jpg&amp;oe=123" />
+                <script>window.__data = {"video_url":"https:\/\/scontent.cdninstagram.com\/v\/clip.mp4\u0026dl=1","username":"motion_lab"};</script>
+              </body>
+            </html>
+        """.trimIndent()
+        val (imgs, caption, creator) = YtDlpEngine.extractInstagramPostMediaFromHtml(htmlWithEmbedAndReversedMeta)
+        assertTrue(imgs.any { it.contains("slide_1.jpg&oe=123") })
+        assertEquals("Quick tutorial caption", caption)
+        assertEquals("motion_lab", creator)
+        assertEquals(
+            "https://scontent.cdninstagram.com/v/clip.mp4&dl=1",
+            YtDlpEngine.extractInstagramVideoUrlFromHtml(htmlWithEmbedAndReversedMeta)
+        )
+    }
+
+    @Test
     fun testPromptEnforces3To6WordSearchableTitles() {
         val prompt = GeminiPromptBuilder.buildSystemPrompt(
             originalCaption = "Jawline routine",
@@ -61,5 +91,24 @@ class YtDlpAndPromptTest {
         assertTrue(prompt.contains("3–6 simple, everyday words"))
         assertTrue(prompt.contains("Chin Tuck Jawline Routine"))
         assertTrue(prompt.contains("Expensive Uniqlo Outfits"))
+        assertTrue(prompt.contains("unnamed_products"))
+    }
+
+    @Test
+    fun testExtractMultiSlideCarouselFromContextJson() {
+        val fakeCarouselHtml = """
+            <html><body>
+            <script>
+            {"contextJSON":"{\"gql_data\":{\"shortcode_media\":{\"display_url\":\"https:\\\/\\\/scontent.cdninstagram.com\\\/v\\\/slide1.jpg\",\"owner\":{\"username\":\"junaid_jamel\"},\"edge_media_to_caption\":{\"edges\":[{\"node\":{\"text\":\"Open Source Apps\"}}]},\"edge_sidecar_to_children\":{\"edges\":[{\"node\":{\"display_url\":\"https:\\\/\\\/scontent.cdninstagram.com\\\/v\\\/slide1.jpg\"}},{\"node\":{\"display_url\":\"https:\\\/\\\/scontent.cdninstagram.com\\\/v\\\/slide2.jpg\"}},{\"node\":{\"display_url\":\"https:\\\/\\\/scontent.cdninstagram.com\\\/v\\\/slide3.jpg\"}}]}}}}"}
+            </script>
+            </body></html>
+        """.trimIndent()
+        val (imgs, caption, creator) = YtDlpEngine.extractInstagramPostMediaFromHtml(fakeCarouselHtml)
+        assertEquals(3, imgs.size)
+        assertTrue(imgs[0].endsWith("slide1.jpg"))
+        assertTrue(imgs[1].endsWith("slide2.jpg"))
+        assertTrue(imgs[2].endsWith("slide3.jpg"))
+        assertEquals("Open Source Apps", caption)
+        assertEquals("junaid_jamel", creator)
     }
 }

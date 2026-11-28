@@ -28,21 +28,21 @@ class ShareReceiverActivity : ComponentActivity() {
                             val msg = if (result.isNew) {
                                 "Saved to Savyor! Analyzing in background..."
                             } else {
-                                "Reel already saved in Savyor library."
+                                "Already saved in Savyor library."
                             }
                             Toast.makeText(this@ShareReceiverActivity, msg, Toast.LENGTH_SHORT).show()
                         }
                         is EnqueueResult.InvalidUrl -> {
                             Toast.makeText(
                                 this@ShareReceiverActivity,
-                                "Savyor only accepts Instagram reel links.",
+                                "Savyor supports Instagram, TikTok, and YouTube links.",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }
                         is EnqueueResult.Error -> {
                             Toast.makeText(
                                 this@ShareReceiverActivity,
-                                "Could not enqueue reel: ${result.message}",
+                                "Could not enqueue video: ${result.message}",
                                 Toast.LENGTH_SHORT
                             ).show()
                         }

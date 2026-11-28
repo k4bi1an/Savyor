@@ -13,8 +13,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.rounded.DragHandle
@@ -71,20 +71,26 @@ fun ManageCategoriesScreen(
         val currentItemInfo = visibleItems.firstOrNull { it.key == id } ?: return
         val itemHeight = currentItemInfo.size.toFloat().coerceAtLeast(1f)
 
-        if (dragOffsetY > itemHeight * 0.55f && currentIdx < orderedList.lastIndex) {
-            val mutable = orderedList.toMutableList()
-            val moved = mutable.removeAt(currentIdx)
-            mutable.add(currentIdx + 1, moved)
-            orderedList = mutable
-            dragOffsetY -= itemHeight
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        } else if (dragOffsetY < -itemHeight * 0.55f && currentIdx > 0) {
-            val mutable = orderedList.toMutableList()
-            val moved = mutable.removeAt(currentIdx)
-            mutable.add(currentIdx - 1, moved)
-            orderedList = mutable
-            dragOffsetY += itemHeight
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        if (dragOffsetY > itemHeight * 0.5f && currentIdx < orderedList.lastIndex) {
+            val nextItem = orderedList[currentIdx + 1]
+            if (!nextItem.category.name.equals("Other", ignoreCase = true)) {
+                val mutable = orderedList.toMutableList()
+                val moved = mutable.removeAt(currentIdx)
+                mutable.add(currentIdx + 1, moved)
+                orderedList = mutable
+                dragOffsetY -= itemHeight
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
+        } else if (dragOffsetY < -itemHeight * 0.5f && currentIdx > 0) {
+            val prevItem = orderedList[currentIdx - 1]
+            if (!prevItem.category.name.equals("Other", ignoreCase = true)) {
+                val mutable = orderedList.toMutableList()
+                val moved = mutable.removeAt(currentIdx)
+                mutable.add(currentIdx - 1, moved)
+                orderedList = mutable
+                dragOffsetY += itemHeight
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            }
         }
     }
 
@@ -119,7 +125,6 @@ fun ManageCategoriesScreen(
             containerColor = colors.bgCanvas,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
-                // Pinned solid top bar
                 Surface(
                     color = colors.bgCanvas,
                     modifier = Modifier.fillMaxWidth()
@@ -129,16 +134,17 @@ fun ManageCategoriesScreen(
                             .fillMaxWidth()
                             .statusBarsPadding()
                             .height(54.dp)
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = onNavigateBack) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                                     contentDescription = "Back",
-                                    tint = colors.inkPrimary
+                                    tint = colors.inkPrimary,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(6.dp))
@@ -159,8 +165,8 @@ fun ManageCategoriesScreen(
                 contentPadding = PaddingValues(
                     top = innerPadding.calculateTopPadding() + 8.dp,
                     bottom = navBarBottom + 104.dp,
-                    start = 16.dp,
-                    end = 16.dp
+                    start = SavyorPageMargin,
+                    end = SavyorPageMargin
                 ),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -173,7 +179,7 @@ fun ManageCategoriesScreen(
                         )
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = "Drag handles or long-press to reorder topics, or rename custom ones",
+                            text = "Drag the handle bars to reorder topics, or rename custom ones",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary
                         )
@@ -186,10 +192,7 @@ fun ManageCategoriesScreen(
                     val isDragging = draggingCategoryId == category.id
                     val dragScale by animateFloatAsState(
                         targetValue = if (isDragging) 1.02f else 1f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = Spring.StiffnessMedium
-                        ),
+                        animationSpec = spring(stiffness = Spring.StiffnessMedium),
                         label = "cat_row_drag_scale"
                     )
 
@@ -211,35 +214,10 @@ fun ManageCategoriesScreen(
                                 scaleX = dragScale
                                 scaleY = dragScale
                             }
-                            .pointerInput(category.id) {
-                                detectDragGesturesAfterLongPress(
-                                    onDragStart = { onStartDrag(category.id) },
-                                    onDrag = { change, dragAmount ->
-                                        change.consume()
-                                        onDragDelta(category.id, dragAmount.y)
-                                    },
-                                    onDragEnd = { onFinishDrag() },
-                                    onDragCancel = { onCancelDrag() }
-                                )
-                            },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (isDragging) colors.surfaceElevated else colors.surfaceCard,
-                        shadowElevation = if (isDragging) 6.dp else 0.dp
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.DragHandle,
-                                contentDescription = "Reorder ${category.name}",
-                                tint = if (isDragging) colors.inkPrimary else colors.inkMuted,
-                                modifier = Modifier
-                                    .size(24.dp)
-                                    .pointerInput(category.id) {
-                                        detectDragGestures(
+                            .then(
+                                if (!isOther) {
+                                    Modifier.pointerInput(category.id) {
+                                        detectDragGesturesAfterLongPress(
                                             onDragStart = { onStartDrag(category.id) },
                                             onDrag = { change, dragAmount ->
                                                 change.consume()
@@ -249,9 +227,44 @@ fun ManageCategoriesScreen(
                                             onDragCancel = { onCancelDrag() }
                                         )
                                     }
-                            )
-
-                            Spacer(modifier = Modifier.width(10.dp))
+                                } else Modifier
+                            ),
+                        shape = RoundedCornerShape(SavyorCardRadius),
+                        color = if (isDragging) colors.surfaceElevated else colors.surfaceCard,
+                        shadowElevation = if (isDragging) 8.dp else 0.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (!isOther) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(32.dp)
+                                        .pointerInput(category.id) {
+                                            detectDragGestures(
+                                                onDragStart = { onStartDrag(category.id) },
+                                                onDrag = { change, dragAmount ->
+                                                    change.consume()
+                                                    onDragDelta(category.id, dragAmount.y)
+                                                },
+                                                onDragEnd = { onFinishDrag() },
+                                                onDragCancel = { onCancelDrag() }
+                                            )
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DragHandle,
+                                        contentDescription = "Reorder ${category.name}",
+                                        tint = if (isDragging) colors.inkPrimary else colors.inkMuted,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
 
                             Column(modifier = Modifier.weight(1f)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -324,7 +337,6 @@ fun ManageCategoriesScreen(
             }
         }
 
-        // Matte Add Topic Pill Button
         Surface(
             onClick = {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -342,9 +354,9 @@ fun ManageCategoriesScreen(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.padding(horizontal = 20.dp)
+                modifier = Modifier.padding(horizontal = SavyorPageMargin)
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "Add Topic",

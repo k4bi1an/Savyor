@@ -21,6 +21,7 @@ import com.savyor.app.data.remote.AppUpdateInfo
 import com.savyor.app.data.remote.AppUpdateManager
 import com.savyor.app.data.remote.DiscoveredInstagramItem
 import com.savyor.app.data.remote.InstagramExportParser
+import com.savyor.app.work.AppUpdateState
 import com.savyor.app.work.BulkImportState
 import com.savyor.app.work.BulkImportStatus
 import com.savyor.app.work.BulkImportWorker
@@ -159,6 +160,9 @@ object SearchAndFilterHelper {
             reel.userNote.lowercase().contains(needle) ||
             reel.tags.lowercase().contains(needle) ||
             reel.visualMemory.lowercase().contains(needle) ||
+            reel.structuredContent.lowercase().contains(needle) ||
+            reel.keyTakeaways.lowercase().contains(needle) ||
+            reel.extractedResources.lowercase().contains(needle) ||
             reel.creator.lowercase().contains(needle) ||
             reel.creatorUsername.lowercase().contains(needle)
     }
@@ -245,6 +249,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         viewModelScope.launch {
+            AppUpdateState.latestAppUpdate.collect { latest ->
+                if (latest != null && !latest.versionName.equals(settings.dismissedAppUpdateVersion, ignoreCase = true)) {
+                    _pendingAppUpdate.value = latest
+                }
+            }
+        }
+        viewModelScope.launch {
             withContext(Dispatchers.IO) {
                 reconcileStalledJobs()
             }
@@ -287,39 +298,13 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     fun downloadAndInstallPendingUpdate() {
         val info = _pendingAppUpdate.value ?: return
         val app = getApplication<Application>()
-        val existing = downloadedAppUpdateFile
-        if (existing != null && existing.exists()) {
-            viewModelScope.launch { launchPendingInstaller(app, existing) }
-            return
-        }
-        if (_isDownloadingAppUpdate.value) return
-        _isDownloadingAppUpdate.value = true
-        _appUpdateDownloadProgress.value = 0
         viewModelScope.launch {
-            val res = appUpdateManager.downloadApk(app, info) { pct, _, _ ->
-                _appUpdateDownloadProgress.value = pct
-            }
-            _isDownloadingAppUpdate.value = false
-            res.fold(
-                onSuccess = { apk ->
-                    downloadedAppUpdateFile = apk
-                    launchPendingInstaller(app, apk)
-                },
-                onFailure = { err ->
-                    _snackbarMessage.emit("Update download failed: ${err.message}")
+            when (val launch = appUpdateManager.openReleasePage(app, info)) {
+                is AppInstallLaunchResult.LaunchedInstaller -> _pendingAppUpdate.value = null
+                is AppInstallLaunchResult.NeedsInstallPermission -> Unit
+                is AppInstallLaunchResult.Error -> {
+                    _snackbarMessage.emit("Could not open release: ${launch.message}")
                 }
-            )
-        }
-    }
-
-    private suspend fun launchPendingInstaller(app: Application, apk: File) {
-        when (val launch = appUpdateManager.launchInstaller(app, apk)) {
-            is AppInstallLaunchResult.LaunchedInstaller -> _pendingAppUpdate.value = null
-            is AppInstallLaunchResult.NeedsInstallPermission -> {
-                _snackbarMessage.emit("Allow 'Install unknown apps' for Savyor, then tap Update again")
-            }
-            is AppInstallLaunchResult.Error -> {
-                _snackbarMessage.emit("Install failed: ${launch.message}")
             }
         }
     }
@@ -359,12 +344,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val baseFlow = when (searchMode) {
             is SearchMode.General -> {
                 val ftsQuery = FtsQuerySanitizer.sanitizeForFts5(searchMode.query)
+                val fallbackFlow = reelDao.searchReelsFallback(searchMode.query)
                 if (ftsQuery != null) {
-                    reelDao.searchReelsFts(ftsQuery).catch {
-                        emitAll(reelDao.searchReelsFallback(searchMode.query))
+                    val ftsFlow = reelDao.searchReelsFts(ftsQuery).catch { emit(emptyList()) }
+                    combine(ftsFlow, fallbackFlow) { fts, fb ->
+                        (fts + fb).distinctBy { it.shortcode }
                     }
                 } else {
-                    reelDao.searchReelsFallback(searchMode.query)
+                    fallbackFlow
                 }
             }
             is SearchMode.Creator -> {

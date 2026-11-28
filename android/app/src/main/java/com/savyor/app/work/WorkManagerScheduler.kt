@@ -6,12 +6,18 @@ import androidx.work.*
 import com.savyor.app.data.local.EncryptedSettingsManager
 import com.savyor.app.data.local.SavyorDatabase
 import com.savyor.app.data.local.entity.ReelEntity
+import com.savyor.app.data.remote.PlatformUrlParser
+import com.savyor.app.data.remote.SourcePlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.regex.Pattern
 
 sealed class EnqueueResult {
-    data class Success(val shortcode: String, val isNew: Boolean) : EnqueueResult()
+    data class Success(
+        val shortcode: String,
+        val isNew: Boolean,
+        val platform: SourcePlatform = SourcePlatform.INSTAGRAM
+    ) : EnqueueResult()
     data class InvalidUrl(val message: String) : EnqueueResult()
     data class Error(val message: String) : EnqueueResult()
 }
@@ -49,22 +55,28 @@ class WorkManagerScheduler(private val context: Context) {
     }
 
     suspend fun enqueueReel(sharedText: String, forceReanalyze: Boolean = false): EnqueueResult = withContext(Dispatchers.IO) {
-        val (shortcode, cleanUrl) = normalizeInstagramUrl(sharedText)
-            ?: return@withContext EnqueueResult.InvalidUrl("No valid Instagram reel or post URL found")
+        val parsed = PlatformUrlParser.resolveAndParse(sharedText)
+            ?: return@withContext EnqueueResult.InvalidUrl(
+                "No valid Instagram, TikTok, or YouTube URL found"
+            )
 
+        val storageKey = parsed.storageKey
+        val cleanUrl = parsed.canonicalUrl
+        val platform = parsed.platform
         val db = SavyorDatabase.getInstance(context)
         val reelDao = db.reelDao()
         val settings = EncryptedSettingsManager(context)
 
         try {
-            val existingReel = reelDao.getReelByShortcode(shortcode)
+            val existingReel = reelDao.getReelByShortcode(storageKey)
             var isNew = false
 
             if (existingReel == null) {
                 val newReel = ReelEntity(
-                    shortcode = shortcode,
+                    shortcode = storageKey,
                     originalUrl = sharedText.trim(),
                     cleanUrl = cleanUrl,
+                    sourcePlatform = platform.dbValue,
                     title = "",
                     status = "PROCESSING",
                     processingState = "QUEUED",
@@ -74,21 +86,21 @@ class WorkManagerScheduler(private val context: Context) {
                 )
                 reelDao.insert(newReel)
                 isNew = true
-                Log.i(TAG, "Created new entry for $shortcode ($cleanUrl) in database")
+                Log.i(TAG, "Created new ${platform.dbValue} entry $storageKey ($cleanUrl) in database")
             } else if (existingReel.processingState == "COMPLETED" && !forceReanalyze) {
-                Log.i(TAG, "Reel $shortcode is already processed and saved")
-                return@withContext EnqueueResult.Success(shortcode, isNew = false)
+                Log.i(TAG, "Media $storageKey is already processed and saved")
+                return@withContext EnqueueResult.Success(storageKey, isNew = false, platform = platform)
             } else {
-                reelDao.clearLegacyPlaceholderTitle(shortcode)
+                reelDao.clearLegacyPlaceholderTitle(storageKey)
                 reelDao.updateProcessingAndStatus(
-                    shortcode = shortcode,
+                    shortcode = storageKey,
                     state = "QUEUED",
                     status = "PROCESSING",
                     errorMessage = null,
                     progress = 5,
                     detail = "Queued..."
                 )
-                Log.i(TAG, "Resetting reel $shortcode to QUEUED (forceReanalyze=$forceReanalyze)")
+                Log.i(TAG, "Resetting $storageKey to QUEUED (forceReanalyze=$forceReanalyze)")
             }
 
             val constraints = Constraints.Builder()
@@ -99,24 +111,24 @@ class WorkManagerScheduler(private val context: Context) {
 
             val workRequest = OneTimeWorkRequestBuilder<ProcessReelWorker>()
                 .setInputData(
-                    workDataOf(ProcessReelWorker.KEY_SHORTCODE to shortcode)
+                    workDataOf(ProcessReelWorker.KEY_SHORTCODE to storageKey)
                 )
                 .setConstraints(constraints)
                 .addTag("process_reel")
-                .addTag("reel_$shortcode")
+                .addTag("reel_$storageKey")
                 .build()
 
             WorkManager.getInstance(context).enqueueUniqueWork(
-                "process_reel_$shortcode",
+                "process_reel_$storageKey",
                 ExistingWorkPolicy.REPLACE,
                 workRequest
             )
 
-            Log.i(TAG, "Enqueued WorkManager job for $shortcode")
-            EnqueueResult.Success(shortcode, isNew = isNew)
+            Log.i(TAG, "Enqueued WorkManager job for $storageKey (${platform.dbValue})")
+            EnqueueResult.Success(storageKey, isNew = isNew, platform = platform)
         } catch (e: Exception) {
             val err = e.message ?: e.toString()
-            Log.e(TAG, "Failed enqueueing $shortcode: $err", e)
+            Log.e(TAG, "Failed enqueueing $storageKey: $err", e)
             EnqueueResult.Error(err)
         }
     }

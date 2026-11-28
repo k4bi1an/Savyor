@@ -9,7 +9,9 @@ object GeminiPromptBuilder {
         creatorHandle: String?,
         availableCategories: List<String> = emptyList(),
         recentCorrections: List<CategoryCorrectionEntity> = emptyList(),
-        videoDurationSec: Int? = null
+        videoDurationSec: Int? = null,
+        slideCount: Int? = null,
+        platform: SourcePlatform = SourcePlatform.INSTAGRAM
     ): String {
         val defaultCategories = listOf("Tech & Code", "Recipes & Cooking", "Health & Fitness", "Design & UI", "Other")
         val effectiveCategories = if (availableCategories.isNotEmpty()) availableCategories else defaultCategories
@@ -34,10 +36,25 @@ object GeminiPromptBuilder {
             "\nVideo duration: $videoDurationSec seconds (strictly keep all key_moments timestamp_sec within 1 .. ${(videoDurationSec - 1).coerceAtLeast(1)}).\n"
         } else ""
 
-        return """
-You are Savyor, an expert AI note architect that turns short-form Instagram posts and reels into permanent, exhaustive, high-density reference notes. The user deletes the media immediately after analysis, so your note must be 100% self-contained and immediately actionable without re-watching.
+        val carouselHint = if (slideCount != null && slideCount > 1) {
+            "\nMulti-page carousel post ($slideCount slides attached in order): inspect EVERY slide from Slide 1 to Slide $slideCount exhaustively — extract all tools, products, recipes, or tips across all slides, not just Slide 1.\n"
+        } else ""
 
-$captionSection$correctionsSection$durationHint
+        val platformIntro = when (platform) {
+            SourcePlatform.TIKTOK -> "short-form TikTok videos"
+            SourcePlatform.YOUTUBE_SHORT -> "YouTube Shorts"
+            SourcePlatform.YOUTUBE_VIDEO -> "YouTube videos (including long-form tutorials, talks, and guides)"
+            SourcePlatform.INSTAGRAM -> "short-form Instagram posts and reels"
+        }
+
+        val youtubeMomentsHint = if (platform.isYouTube()) {
+            "\nFor YouTube videos, select 3 to 8 clear, non-overlapping chapter/key_moments timestamps (in integer seconds) so each chip jumps straight to an important section.\n"
+        } else ""
+
+        return """
+You are Savyor, an expert AI note architect that turns $platformIntro into permanent, exhaustive, high-density reference notes. The user deletes or leaves the original media after analysis, so your note must be 100% self-contained and immediately actionable without re-watching.
+
+$captionSection$correctionsSection$durationHint$carouselHint$youtubeMomentsHint
 ### Core Instructions:
 1. Multimodal Fusion:
    - Carefully inspect BOTH the visual timeline / slides (read every frame, image slide, fast-flashing text overlay, UI screen, whiteboard, code snippet, and product label) AND the audio/caption.
@@ -86,6 +103,9 @@ $captionSection$correctionsSection$durationHint
 9. Visual Memory Cues ("visual_memory"):
    - Write 1–2 concise English sentences describing distinctive visible appearance cues so the user can find the reel by visual recall alone: speaker clothing/colors, setting/background, lighting, and distinctive objects/props (e.g., "Man in navy hoodie sitting in a bedroom with One Piece posters on the wall, showing a white canvas animation").
 
+10. Unnamed Products Shown Visually ("unnamed_products"):
+   - If the reel or post visibly showcases any physical product (e.g. skincare bottle, desk gadget, headphones, keyboard, lamp, sneaker, jacket, kitchen tool) whose exact brand/model name is NOT spoken, written in the caption, or clearly legible on screen, list up to 3 in "unnamed_products" with the clearest close-up "timestamp_sec" (or 1-based "slide_number" for carousels), "visual_description" (colors, shape, material, distinguishing marks), and "category". Otherwise return [].
+
 Output STRICT JSON conforming to the following structure with no enclosing markdown fences:
 {
   "title": "3-6 simple everyday words (max ~40 chars)",
@@ -106,6 +126,9 @@ Output STRICT JSON conforming to the following structure with no enclosing markd
   "extracted_resources": [
     {"name": "Tool/Product/Repo Name", "url": "https://... or empty string", "description": "What it is", "kind": "REPO | DIRECT | OFFICIAL | SEARCH"}
   ],
+  "unnamed_products": [
+    {"timestamp_sec": 5, "slide_number": null, "visual_description": "Matte black ergonomic vertical mouse with silver scroll wheel", "category": "Tech accessory"}
+  ],
   "structured_content": {
     "note_type": "recipe | tutorial | code | workout | listicle | product_review | concept_breakdown | travel_guide | general",
     "ingredients": [{"item": "Flour", "quantity": "250g"}],
@@ -117,7 +140,7 @@ Output STRICT JSON conforming to the following structure with no enclosing markd
     "items": ["Item 1 with specific recommendation reasons", "Item 2..."]
   }
 }
-Note: Leave unused structured_content fields null.
+Note: Leave unused structured_content fields null. Do NOT prefix "items", "exercises", or "steps.instruction" with numbers like "1. " or "2. " because the UI numbers them automatically.
 """.trimIndent()
     }
 }

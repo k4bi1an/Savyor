@@ -19,6 +19,9 @@ import com.savyor.app.data.local.QuotaTracker
 import com.savyor.app.data.local.SavyorDatabase
 import com.savyor.app.data.local.SnapshotCacheManager
 import com.savyor.app.data.remote.*
+import com.savyor.app.domain.model.ExtractedResource
+import com.savyor.app.domain.model.IdentifiedProduct
+import com.savyor.app.domain.model.StructuredContent
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -32,11 +35,13 @@ object PipelineDependencies {
     var downloaderOverride: IReelDownloader? = null
     var geminiClientOverride: IGeminiClient? = null
     var frameExtractorOverride: IFrameExtractor? = null
+    var youtubeMetadataOverride: IYouTubeMetadataClient? = null
 
     fun reset() {
         downloaderOverride = null
         geminiClientOverride = null
         frameExtractorOverride = null
+        youtubeMetadataOverride = null
     }
 }
 
@@ -78,14 +83,22 @@ class ProcessReelWorker(
             reelDao.clearLegacyPlaceholderTitle(shortcode)
         }
 
+        val platform = SourcePlatform.fromDb(reel.sourcePlatform)
         ensureNotificationChannel()
         val notificationId = NOTIFICATION_BASE_ID + (shortcode.hashCode() and 0x0FFF)
-        runCatching { setForeground(createForegroundInfo(notificationId, 5, "Starting reel analysis...")) }
+        val startDetail = when {
+            platform.isYouTube() -> "Fetching YouTube metadata..."
+            platform == SourcePlatform.TIKTOK -> "Starting TikTok analysis..."
+            else -> "Starting reel analysis..."
+        }
+        runCatching { setForeground(createForegroundInfo(notificationId, 5, startDetail, platform)) }
 
         val downloader = PipelineDependencies.downloaderOverride ?: YtDlpEngine(applicationContext)
         val geminiClient = PipelineDependencies.geminiClientOverride
             ?: GeminiFilesClient(quotaTracker = QuotaTracker(applicationContext))
         val frameExtractor = PipelineDependencies.frameExtractorOverride ?: FrameExtractor(applicationContext)
+        val youtubeClient = PipelineDependencies.youtubeMetadataOverride ?: YouTubeMetadataClient()
+        val checkpointStore = PrefsInteractionCheckpointStore(applicationContext)
 
         var downloadedVideoFile: File? = null
         var downloadedImages: List<File> = emptyList()
@@ -121,20 +134,151 @@ class ProcessReelWorker(
                 runCatching {
                     notificationManager?.notify(
                         notificationId,
-                        buildNotification(clamped, detail)
+                        buildNotification(clamped, detail, platform)
                     )
                 }
             }
         }
 
         return try {
-            // 1. Mark as DOWNLOADING (6%..45%)
-            currentStage = "Download"
-            reelDao.updateProcessingAndStatus(shortcode, "DOWNLOADING", "PROCESSING", null, 6, "Connecting to Instagram...")
-            emitProgress("DOWNLOADING", 6, "Connecting to Instagram...", force = true)
+            val recentCorrections = correctionDao.getRecentCorrections(5)
+            val availableCategories = db.categoryDao().getAllCategoriesList().map { it.name }
+            val apiKey = settings.geminiApiKey
 
-            // 2. Download reel or /p/ post
-            Log.i(TAG, "Downloading media: ${reel.cleanUrl}")
+            if (platform.isYouTube()) {
+                // ZERO VIDEO DOWNLOAD BRANCH (YouTube Shorts & Long YouTube Videos)
+                val videoId = PlatformUrlParser.extractYouTubeIdFromUrl(reel.cleanUrl)
+                    ?: reel.shortcode.removePrefix("yt_")
+
+                currentStage = "Metadata"
+                reelDao.updateProcessingAndStatus(shortcode, "DOWNLOADING", "PROCESSING", null, 10, "Fetching YouTube info...")
+                emitProgress("DOWNLOADING", 10, "Fetching YouTube info...", force = true)
+
+                val metaStartMs = SystemClock.elapsedRealtime()
+                val metadata = youtubeClient.fetchMetadata(videoId)
+                val coverResult = youtubeClient.downloadCoverAsWebp(
+                    videoId = videoId,
+                    storageKey = shortcode,
+                    filesDir = applicationContext.filesDir,
+                    fallbackThumbUrl = metadata.thumbnailUrl
+                )
+                ytDurationMs = SystemClock.elapsedRealtime() - metaStartMs
+
+                val creator = metadata.authorName.ifBlank { reel.creator }
+                val creatorUsername = creator.replace(Regex("\\s+"), "").lowercase()
+                val durationSec = metadata.durationSeconds
+
+                emitProgress("ANALYZING", 38, "Connecting to Gemini...", force = true)
+                currentStage = "AI Analysis"
+                val prompt = GeminiPromptBuilder.buildSystemPrompt(
+                    originalCaption = metadata.title,
+                    creatorHandle = creator,
+                    availableCategories = availableCategories,
+                    recentCorrections = recentCorrections,
+                    videoDurationSec = durationSec,
+                    platform = platform
+                )
+
+                val aiStartMs = SystemClock.elapsedRealtime()
+                val analysis = coroutineScope {
+                    geminiClient.analyzeYouTubeVideo(
+                        apiKey = apiKey,
+                        videoId = videoId,
+                        platform = platform,
+                        durationSec = durationSec,
+                        prompt = prompt,
+                        modelMode = settings.geminiModelMode,
+                        storageKey = shortcode,
+                        checkpointStore = checkpointStore
+                    ) { _, stagePct, detail ->
+                        val mapped = (40 + (stagePct * 0.50f).toInt()).coerceIn(40, 92)
+                        launch {
+                            emitProgress("ANALYZING", mapped, detail)
+                        }
+                    }
+                }
+                aiDurationMs = SystemClock.elapsedRealtime() - aiStartMs
+
+                val validatedCategory = if (availableCategories.any { it.equals(analysis.category, ignoreCase = true) }) {
+                    availableCategories.first { it.equals(analysis.category, ignoreCase = true) }
+                } else {
+                    "Other"
+                }
+
+                val mergedLinks = LinkExtractor.extractAndMerge(
+                    aiLinks = analysis.extractedResources,
+                    caption = metadata.title,
+                    summary = analysis.summary,
+                    takeaways = analysis.keyTakeaways,
+                    transcript = analysis.transcript
+                )
+
+                val boundedMoments = GeminiFilesClient.filterValidKeyMoments(analysis.keyMoments, durationSec)
+                    .map { KeyMomentWithImage(timestampSec = it.timestampSec, label = it.label, webpPath = "") }
+
+                SnapshotCacheManager.enforceSnapshotLruCap(applicationContext.filesDir)
+                val totalDurationMs = SystemClock.elapsedRealtime() - totalStartMs
+                val resolvedModel = analysis.modelUsed.ifBlank { GeminiFilesClient.YOUTUBE_PRIMARY_MODEL }
+                val updatedReel = reel.copy(
+                    creator = creator,
+                    creatorUsername = creatorUsername,
+                    sourceLanguage = analysis.sourceLanguage,
+                    title = analysis.title.ifBlank { metadata.title },
+                    summary = analysis.summary,
+                    category = validatedCategory,
+                    tags = gson.toJson(analysis.tags),
+                    transcript = analysis.transcript,
+                    originalTranscript = analysis.originalTranscript,
+                    keyTakeaways = gson.toJson(analysis.keyTakeaways),
+                    keyMoments = gson.toJson(boundedMoments),
+                    structuredContent = gson.toJson(analysis.structuredContent ?: StructuredContent()),
+                    extractedResources = gson.toJson(mergedLinks),
+                    caveats = gson.toJson(analysis.caveats),
+                    useWhen = analysis.useWhen,
+                    visualMemory = analysis.visualMemory,
+                    thumbnailPath = coverResult.thumbnailPath,
+                    status = "UNREAD",
+                    processingState = "COMPLETED",
+                    processingProgress = 100,
+                    processingDetail = null,
+                    errorMessage = null,
+                    updatedAt = System.currentTimeMillis(),
+                    ytDlpDurationMs = ytDurationMs,
+                    frameExtractDurationMs = 0L,
+                    aiAnalysisDurationMs = aiDurationMs,
+                    totalProcessingDurationMs = totalDurationMs,
+                    videoDurationSec = durationSec,
+                    durationSeconds = durationSec,
+                    downloadedVideoBytes = 0L,
+                    coverSizeBytes = coverResult.coverSizeBytes,
+                    framesExtractedCount = 0,
+                    linksExtractedCount = mergedLinks.size,
+                    aiModelUsed = resolvedModel,
+                    processingError = null
+                )
+                reelDao.update(updatedReel)
+
+                runCatching {
+                    ReelNotificationHelper.postReelSavedNotification(
+                        context = applicationContext,
+                        shortcode = shortcode,
+                        title = updatedReel.title,
+                        category = validatedCategory
+                    )
+                }
+
+                Log.i(TAG, "Successfully processed YouTube note $shortcode in ${totalDurationMs}ms (0 MB video downloaded)")
+                return Result.success()
+            }
+
+            // 1. Mark as DOWNLOADING (6%..45%) — Instagram & TikTok
+            currentStage = "Download"
+            val connectMsg = if (platform == SourcePlatform.TIKTOK) "Connecting to TikTok..." else "Connecting to Instagram..."
+            reelDao.updateProcessingAndStatus(shortcode, "DOWNLOADING", "PROCESSING", null, 6, connectMsg)
+            emitProgress("DOWNLOADING", 6, connectMsg, force = true)
+
+            // 2. Download reel, TikTok video, or /p/ post
+            Log.i(TAG, "Downloading media (${platform.dbValue}): ${reel.cleanUrl}")
             val ytStartMs = SystemClock.elapsedRealtime()
             val downloadResult = coroutineScope {
                 downloader.downloadReel(reel.cleanUrl, shortcode) { pct, detail ->
@@ -163,24 +307,28 @@ class ProcessReelWorker(
                     ?.takeIf { it > 0 }
             }
 
-            // 4. Load recent 5 category corrections and dynamic categories
-            val recentCorrections = correctionDao.getRecentCorrections(5)
-            val availableCategories = db.categoryDao().getAllCategoriesList().map { it.name }
-
-            // 5. Build prompt
+            // 4. Build prompt
+            val slideCount = downloadedImages.size.takeIf { downloadResult.isPhotoPost && it > 1 }
             val prompt = GeminiPromptBuilder.buildSystemPrompt(
                 originalCaption = downloadResult.caption,
                 creatorHandle = creatorUsername.ifBlank { creator },
                 availableCategories = availableCategories,
                 recentCorrections = recentCorrections,
-                videoDurationSec = videoDurationSec
+                videoDurationSec = videoDurationSec,
+                slideCount = slideCount,
+                platform = platform
             )
 
-            // 6. Call Gemini with telemetry-paced ticker (68%..89%)
-            Log.i(TAG, "Sending media to Gemini (mode=${settings.geminiModelMode}, photo=${downloadResult.isPhotoPost})...")
+            // 5. Call Gemini with telemetry-paced ticker (68%..89%)
+            Log.i(TAG, "Sending media to Gemini (mode=${settings.geminiModelMode}, platform=${platform.dbValue}, photo=${downloadResult.isPhotoPost})...")
             val aiStartMs = SystemClock.elapsedRealtime()
-            val apiKey = settings.geminiApiKey
             val expectedAiMs = latencyAverages.avgAiMs.coerceAtLeast(4_000L)
+            val effectiveModelMode = if (platform == SourcePlatform.TIKTOK && settings.geminiModelMode.equals("AUTO", ignoreCase = true)) {
+                GeminiFilesClient.YOUTUBE_PRIMARY_MODEL // gemini-3.5-flash-lite primary for TikTok
+            } else {
+                settings.geminiModelMode
+            }
+            val useLowRes = platform == SourcePlatform.TIKTOK
             val analysis = coroutineScope {
                 var analyzingStarted = false
                 var currentAnalyzeDetail = "Analyzing with AI..."
@@ -227,7 +375,7 @@ class ProcessReelWorker(
                             apiKey = apiKey,
                             imageFiles = downloadedImages,
                             prompt = prompt,
-                            modelMode = settings.geminiModelMode,
+                            modelMode = effectiveModelMode,
                             onProgress = onStageProgress
                         )
                     } else {
@@ -235,7 +383,8 @@ class ProcessReelWorker(
                             apiKey = apiKey,
                             videoFile = downloadedVideoFile,
                             prompt = prompt,
-                            modelMode = settings.geminiModelMode,
+                            modelMode = effectiveModelMode,
+                            lowMediaResolution = useLowRes,
                             onProgress = onStageProgress
                         )
                     }
@@ -251,8 +400,40 @@ class ProcessReelWorker(
                 "Other"
             }
 
+            // 6b. Reverse-image / Google Search lookup for any unnamed products shown on screen
+            val identifiedProducts = identifyUnnamedProducts(
+                apiKey = apiKey,
+                analysis = analysis,
+                isPhotoPost = downloadResult.isPhotoPost,
+                downloadedVideoFile = downloadedVideoFile,
+                downloadedImages = downloadedImages,
+                frameExtractor = frameExtractor,
+                geminiClient = geminiClient,
+                modelMode = settings.geminiModelMode,
+                shortcode = shortcode,
+                onProgress = { emitProgress("ANALYZING", 89, "Identifying unnamed products...", force = true) }
+            )
+
+            val enrichedStructuredContent = if (identifiedProducts.isNotEmpty()) {
+                (analysis.structuredContent ?: StructuredContent(noteType = "product_review"))
+                    .copy(identifiedProducts = identifiedProducts)
+            } else {
+                analysis.structuredContent
+            }
+
+            val productLinks = identifiedProducts.map { prod ->
+                val certaintyLabel = if (prod.confidence == "FOR_SURE") "For sure" else "Maybe"
+                val desc = if (prod.reason.isNotBlank()) "$certaintyLabel · ${prod.reason}" else certaintyLabel
+                ExtractedResource(
+                    name = prod.name,
+                    url = prod.searchUrl,
+                    description = desc,
+                    kind = "SEARCH"
+                )
+            }
+
             val mergedLinks = LinkExtractor.extractAndMerge(
-                aiLinks = analysis.extractedResources,
+                aiLinks = analysis.extractedResources + productLinks,
                 caption = downloadResult.caption,
                 summary = analysis.summary,
                 takeaways = analysis.keyTakeaways,
@@ -301,7 +482,7 @@ class ProcessReelWorker(
                 originalTranscript = analysis.originalTranscript,
                 keyTakeaways = gson.toJson(analysis.keyTakeaways),
                 keyMoments = gson.toJson(framesResult.keyMomentsWithImages),
-                structuredContent = gson.toJson(analysis.structuredContent),
+                structuredContent = gson.toJson(enrichedStructuredContent),
                 extractedResources = gson.toJson(mergedLinks),
                 caveats = gson.toJson(analysis.caveats),
                 useWhen = analysis.useWhen,
@@ -318,6 +499,7 @@ class ProcessReelWorker(
                 aiAnalysisDurationMs = aiDurationMs,
                 totalProcessingDurationMs = totalDurationMs,
                 videoDurationSec = videoDurationSec ?: framesResult.videoDurationSec.takeIf { it > 0 },
+                durationSeconds = videoDurationSec ?: framesResult.videoDurationSec.takeIf { it > 0 },
                 downloadedVideoBytes = downloadedBytes,
                 coverSizeBytes = framesResult.coverSizeBytes,
                 framesExtractedCount = framesResult.keyMomentsWithImages.size,
@@ -328,14 +510,13 @@ class ProcessReelWorker(
 
             reelDao.update(updatedReel)
 
-            // Post actionable saved notification (Favorite / Mark Reviewed)
+            // Post actionable saved notification (Favorite / Mark Reviewed / Remind Later)
             runCatching {
                 ReelNotificationHelper.postReelSavedNotification(
                     context = applicationContext,
                     shortcode = shortcode,
                     title = updatedReel.title,
-                    category = validatedCategory,
-                    summary = updatedReel.summary
+                    category = validatedCategory
                 )
             }
 
@@ -397,11 +578,18 @@ class ProcessReelWorker(
         imageFiles: List<File>
     ): ExtractedFramesResult {
         val outputDir = File(applicationContext.filesDir, "snapshots/$shortcode").apply { mkdirs() }
+        // Remove stale moment snapshots on re-analysis so old slides never linger
+        outputDir.listFiles()?.forEach { existing ->
+            if (existing.isFile && existing.name.startsWith("moment_")) {
+                runCatching { existing.delete() }
+            }
+        }
+        val uniqueImages = imageFiles.distinctBy { it.name }
         var thumbPath: String? = null
         var coverBytes = 0L
         val moments = mutableListOf<KeyMomentWithImage>()
 
-        imageFiles.forEachIndexed { idx, src ->
+        uniqueImages.forEachIndexed { idx, src ->
             val bmp = BitmapFactory.decodeFile(src.absolutePath) ?: return@forEachIndexed
             try {
                 if (idx == 0) {
@@ -432,6 +620,51 @@ class ProcessReelWorker(
         )
     }
 
+    private suspend fun identifyUnnamedProducts(
+        apiKey: String,
+        analysis: com.savyor.app.domain.model.GeminiReelAnalysis,
+        isPhotoPost: Boolean,
+        downloadedVideoFile: File,
+        downloadedImages: List<File>,
+        frameExtractor: IFrameExtractor,
+        geminiClient: IGeminiClient,
+        modelMode: String,
+        shortcode: String,
+        onProgress: suspend () -> Unit
+    ): List<IdentifiedProduct> {
+        val hints = analysis.unnamedProducts?.filter { it.visualDescription.isNotBlank() }.orEmpty()
+        if (hints.isEmpty() || apiKey.isBlank()) return emptyList()
+
+        onProgress()
+        val tempFiles = mutableListOf<File>()
+        return try {
+            val pairs = hints.take(3).mapIndexedNotNull { idx, hint ->
+                if (isPhotoPost && downloadedImages.isNotEmpty()) {
+                    val slideIdx = ((hint.slideNumber ?: 1) - 1).coerceIn(0, downloadedImages.lastIndex)
+                    hint to downloadedImages[slideIdx]
+                } else {
+                    val extractor = frameExtractor as? FrameExtractor ?: return@mapIndexedNotNull null
+                    val outFile = File(applicationContext.cacheDir, "reels_temp/${shortcode}_prod_$idx.jpg")
+                    val frameFile = extractor.extractSharpestFrameForSearch(
+                        videoFile = downloadedVideoFile,
+                        timestampSec = hint.timestampSec.coerceAtLeast(0),
+                        outFile = outFile
+                    )
+                    if (frameFile != null) {
+                        tempFiles.add(frameFile)
+                        hint to frameFile
+                    } else null
+                }
+            }
+            if (pairs.isEmpty()) emptyList()
+            else runCatching {
+                geminiClient.identifyProductsWithSearch(apiKey, pairs, modelMode)
+            }.getOrDefault(emptyList())
+        } finally {
+            tempFiles.forEach { f -> runCatching { if (f.exists()) f.delete() } }
+        }
+    }
+
     private fun ensureNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -446,10 +679,20 @@ class ProcessReelWorker(
         }
     }
 
-    private fun buildNotification(progress: Int, detail: String) =
+    private fun buildNotification(
+        progress: Int,
+        detail: String,
+        platform: SourcePlatform = SourcePlatform.INSTAGRAM
+    ) =
         NotificationCompat.Builder(applicationContext, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher_monochrome)
-            .setContentTitle("Analyzing Instagram Reel")
+            .setContentTitle(
+                when {
+                    platform.isYouTube() -> "Analyzing YouTube Video"
+                    platform == SourcePlatform.TIKTOK -> "Analyzing TikTok Video"
+                    else -> "Analyzing Instagram Reel"
+                }
+            )
             .setContentText(detail)
             .setOngoing(true)
             .setSilent(true)
@@ -457,8 +700,13 @@ class ProcessReelWorker(
             .setProgress(100, progress.coerceIn(0, 100), progress <= 0)
             .build()
 
-    private fun createForegroundInfo(notificationId: Int, progress: Int, detail: String): ForegroundInfo {
-        val notification = buildNotification(progress, detail)
+    private fun createForegroundInfo(
+        notificationId: Int,
+        progress: Int,
+        detail: String,
+        platform: SourcePlatform = SourcePlatform.INSTAGRAM
+    ): ForegroundInfo {
+        val notification = buildNotification(progress, detail, platform)
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             ForegroundInfo(notificationId, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {

@@ -34,17 +34,17 @@ val SavyorTypography = Typography(
     // Reel Detail Headline
     headlineMedium = TextStyle(
         fontFamily = SavyorDisplayFamily,
-        fontWeight = FontWeight.Medium,
-        fontSize = 25.sp,
-        lineHeight = 31.sp,
-        letterSpacing = (-0.5).sp
+        fontWeight = FontWeight.Normal,
+        fontSize = 27.sp,
+        lineHeight = 33.sp,
+        letterSpacing = (-0.4).sp
     ),
     headlineLarge = TextStyle(
         fontFamily = SavyorDisplayFamily,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         fontSize = 28.sp,
         lineHeight = 34.sp,
-        letterSpacing = (-0.6).sp
+        letterSpacing = (-0.5).sp
     ),
     // Sheet & Dialog Title
     titleLarge = TextStyle(

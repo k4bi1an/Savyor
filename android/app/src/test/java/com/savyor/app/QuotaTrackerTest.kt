@@ -81,4 +81,16 @@ class QuotaTrackerTest {
         assertTrue(snap.hit429)
         assertEquals(0, snap.remainingPercent)
     }
+
+    @Test
+    fun testFormattedLocalResetTimeMatchesZoneConversion() {
+        val instantMs = ZonedDateTime.of(2026, 11, 26, 10, 0, 0, 0, ZoneId.of("America/Los_Angeles"))
+            .toInstant().toEpochMilli()
+        val istFormatted = QuotaTracker.formattedLocalResetTime(
+            epochMillis = instantMs,
+            localZone = ZoneId.of("Asia/Kolkata")
+        )
+        // Standard time PT (UTC-8) midnight -> UTC 08:00 -> IST (UTC+5:30) 1:30 PM / 1:30 pm
+        assertEquals("1:30 pm", istFormatted.lowercase())
+    }
 }

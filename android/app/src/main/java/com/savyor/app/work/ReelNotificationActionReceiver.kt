@@ -18,7 +18,8 @@ class ReelNotificationActionReceiver : BroadcastReceiver() {
         suspend fun handleAction(
             db: SavyorDatabase,
             action: String?,
-            shortcode: String
+            shortcode: String,
+            context: Context? = null
         ): Boolean {
             if (shortcode.isBlank()) return false
             val reelDao = db.reelDao()
@@ -29,6 +30,23 @@ class ReelNotificationActionReceiver : BroadcastReceiver() {
                 }
                 ReelNotificationHelper.ACTION_MARK_REVIEWED -> {
                     reelDao.updateStatus(shortcode, "REVIEWED")
+                    true
+                }
+                ReelNotificationHelper.ACTION_REMIND_LATER,
+                ReelNotificationHelper.ACTION_REMIND_AGAIN -> {
+                    if (context != null) {
+                        ReelReminderWorker.scheduleReminderFromSettings(context.applicationContext, shortcode)
+                    }
+                    true
+                }
+                ReelNotificationHelper.ACTION_REMIND_DISMISS -> {
+                    true
+                }
+                ReelNotificationHelper.ACTION_REMIND_COMPLETED -> {
+                    val existing = reelDao.getReelByShortcode(shortcode)
+                    if (existing != null && existing.status.equals("UNREAD", ignoreCase = true)) {
+                        reelDao.updateStatus(shortcode, "REVIEWED")
+                    }
                     true
                 }
                 else -> false
@@ -48,8 +66,9 @@ class ReelNotificationActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val db = SavyorDatabase.getInstance(context.applicationContext)
-                val handled = handleAction(db, action, shortcode)
+                val appContext = context.applicationContext
+                val db = SavyorDatabase.getInstance(appContext)
+                val handled = handleAction(db, action, shortcode, appContext)
                 if (handled) {
                     val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
                     nm?.cancel(notifId)

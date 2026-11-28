@@ -21,8 +21,11 @@ android {
         applicationId = "com.savyor.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 5
+        versionName = "3.0.0"
+
+        val diagUrl = (localProps.getProperty("DIAGNOSTICS_ENDPOINT_URL") ?: "").trim()
+        buildConfigField("String", "DIAGNOSTICS_ENDPOINT_URL", "\"$diagUrl\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -32,7 +35,7 @@ android {
             isEnable = true
             reset()
             include("arm64-v8a", "x86_64")
-            isUniversalApk = true
+            isUniversalApk = false
         }
     }
 

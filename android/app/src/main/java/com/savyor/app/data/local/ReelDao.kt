@@ -55,8 +55,11 @@ interface ReelDao {
            OR transcript LIKE '%' || :query || '%'
            OR original_transcript LIKE '%' || :query || '%'
            OR creator LIKE '%' || :query || '%'
+           OR creator_username LIKE '%' || :query || '%'
            OR tags LIKE '%' || :query || '%'
            OR structured_content LIKE '%' || :query || '%'
+           OR key_takeaways LIKE '%' || :query || '%'
+           OR extracted_resources LIKE '%' || :query || '%'
            OR user_note LIKE '%' || :query || '%'
            OR visual_memory LIKE '%' || :query || '%'
         ORDER BY created_at DESC

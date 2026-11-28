@@ -57,21 +57,25 @@ class V2UiSmokeTest {
             }
         }
 
-        // Step 1
-        composeRule.onNodeWithText("Turn Instagram Reels into permanent notes").assertIsDisplayed()
-        composeRule.onNodeWithText("I already have a key").performClick()
+        // Step 1: Hook + Authentic scaled-down example note preview
+        composeRule.onNodeWithText("Save Reels as notes.").assertIsDisplayed()
+        composeRule.onNodeWithText("Crispy Garlic Chili Oil").assertIsDisplayed()
+        composeRule.onNodeWithText("Next").performClick()
 
-        // Step 2
-        composeRule.onNodeWithText("Paste and verify your Gemini key").assertIsDisplayed()
+        // Step 2: Save & organize + Back button test
+        composeRule.onNodeWithText("Flick, file, forget.").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Back").performClick()
+        composeRule.onNodeWithText("Save Reels as notes.").assertIsDisplayed()
+        composeRule.onNodeWithText("Next").performClick()
+        composeRule.onNodeWithText("Next").performClick()
+
+        // Step 3: API key setup + 4-step beginner guide
+        composeRule.onNodeWithText("Connect your free AI key.").assertIsDisplayed()
         composeRule.onNodeWithText("Test Connection").assertIsDisplayed()
         composeRule.onNodeWithText("Skip for now").performClick()
 
-        // Step 3
-        composeRule.onNodeWithText("Save Reels & organize effortlessly").assertIsDisplayed()
-        composeRule.onNodeWithText("Next").performClick()
-
-        // Step 4
-        composeRule.onNodeWithText("Links & instant search").assertIsDisplayed()
+        // Step 4: Links & search
+        composeRule.onNodeWithText("Find anything in 1 second.").assertIsDisplayed()
         composeRule.onNodeWithText("Get started").assertIsDisplayed()
         assertFalse(finished)
     }
@@ -176,7 +180,7 @@ class V2UiSmokeTest {
                     summary = "Three simple posture drills.",
                     useWhen = "Correcting forward head posture",
                     userNote = "My personal bottom note",
-                    status = "REVIEWED",
+                    status = "UNREAD",
                     processingState = "COMPLETED"
                 )
             )
@@ -192,9 +196,14 @@ class V2UiSmokeTest {
         composeRule.waitUntil(timeoutMillis = 6_000) {
             composeRule.onAllNodesWithText("Chin Tuck Jawline Routine").fetchSemanticsNodes().isNotEmpty()
         }
+        composeRule.waitUntil(timeoutMillis = 3_000) {
+            runBlocking { db.reelDao().getReelByShortcode(sc)?.status == "REVIEWED" }
+        }
         composeRule.onNodeWithText("Chin Tuck Jawline Routine").assertIsDisplayed()
         composeRule.onAllNodesWithText("Instagram").assertCountEquals(0)
+        composeRule.onNodeWithText("Reviewed").assertIsDisplayed()
         composeRule.onAllNodesWithText("Use when").assertCountEquals(0)
+        composeRule.onAllNodesWithText("Usage reminder").assertCountEquals(0)
         composeRule.onNodeWithText("My note").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("My personal bottom note").assertIsDisplayed()
 
@@ -224,6 +233,9 @@ class V2UiSmokeTest {
         composeRule.onNodeWithText("Dark").assertIsDisplayed()
         composeRule.onNodeWithText("Daily quota remaining").assertIsDisplayed()
         composeRule.onNodeWithText("AI model").assertIsDisplayed()
+        composeRule.onNodeWithText("Quick context cue").assertIsDisplayed()
+        composeRule.onNodeWithText("Remind later timer").assertIsDisplayed()
+        composeRule.onAllNodesWithText("Usage reminders").assertCountEquals(0)
 
         // No gemini-4-hydrogen or raw model IDs on main Settings screen
         composeRule.onAllNodesWithText("gemini-4-hydrogen").assertCountEquals(0)

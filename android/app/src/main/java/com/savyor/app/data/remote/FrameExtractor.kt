@@ -9,6 +9,7 @@ import com.savyor.app.domain.model.KeyMomentAnalysis
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
 import kotlin.math.abs
 
 data class ExtractedFramesResult(
@@ -108,6 +109,93 @@ class FrameExtractor(private val context: Context) : IFrameExtractor {
             0
         } finally {
             runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * Extracts the clearest, sharpest non-blank frame near [timestampSec] for reverse-image product search.
+     */
+    suspend fun extractSharpestFrameForSearch(
+        videoFile: File,
+        timestampSec: Int,
+        outFile: File
+    ): File? = withContext(Dispatchers.IO) {
+        if (!videoFile.exists() || videoFile.length() <= 0L) return@withContext null
+        val retriever = MediaMetadataRetriever()
+        var bestBmp: Bitmap? = null
+        var bestScore = -1.0
+        try {
+            retriever.setDataSource(videoFile.absolutePath)
+            val durationMs = (retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 10_000L).coerceAtLeast(500L)
+            val durationUs = durationMs * 1000L
+            val targetUs = (timestampSec.toLong() * 1_000_000L).coerceIn(0L, (durationUs - 100_000L).coerceAtLeast(0L))
+            val offsets = listOf(0L, -500_000L, 500_000L, -1_000_000L, 1_000_000L)
+            for (offset in offsets) {
+                val tUs = (targetUs + offset).coerceIn(0L, (durationUs - 100_000L).coerceAtLeast(0L))
+                val bmp = getFrameAtExactOrSync(retriever, tUs) ?: continue
+                if (isBlankOrLowVarianceFrame(bmp)) {
+                    bmp.recycle()
+                    continue
+                }
+                val score = computeSharpnessScore(bmp)
+                if (score > bestScore) {
+                    bestBmp?.recycle()
+                    bestBmp = bmp
+                    bestScore = score
+                } else {
+                    bmp.recycle()
+                }
+            }
+            val chosen = bestBmp ?: return@withContext null
+            outFile.parentFile?.mkdirs()
+            val maxDim = 1080
+            val scale = minOf(1f, maxDim.toFloat() / maxOf(chosen.width, chosen.height).coerceAtLeast(1))
+            val scaled = if (scale < 0.99f) {
+                Bitmap.createScaledBitmap(
+                    chosen,
+                    (chosen.width * scale).toInt().coerceAtLeast(1),
+                    (chosen.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                chosen
+            }
+            try {
+                FileOutputStream(outFile).use { fos ->
+                    scaled.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+                    fos.flush()
+                }
+            } finally {
+                if (scaled !== chosen) scaled.recycle()
+            }
+            if (outFile.exists() && outFile.length() > 0L) outFile else null
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed extracting sharpest frame at ${timestampSec}s: ${e.message}")
+            null
+        } finally {
+            bestBmp?.recycle()
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun computeSharpnessScore(bitmap: Bitmap): Double {
+        val sample = Bitmap.createScaledBitmap(bitmap, 64, 64, false)
+        try {
+            var gradSum = 0.0
+            for (y in 0 until 63) {
+                for (x in 0 until 63) {
+                    val c = sample.getPixel(x, y)
+                    val cx = sample.getPixel(x + 1, y)
+                    val cy = sample.getPixel(x, y + 1)
+                    val l = 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c)
+                    val lx = 0.299 * Color.red(cx) + 0.587 * Color.green(cx) + 0.114 * Color.blue(cx)
+                    val ly = 0.299 * Color.red(cy) + 0.587 * Color.green(cy) + 0.114 * Color.blue(cy)
+                    gradSum += abs(lx - l) + abs(ly - l)
+                }
+            }
+            return gradSum / (63.0 * 63.0)
+        } finally {
+            if (sample !== bitmap) sample.recycle()
         }
     }
 

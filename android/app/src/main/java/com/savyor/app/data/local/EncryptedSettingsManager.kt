@@ -28,6 +28,10 @@ class EncryptedSettingsManager(private val context: Context) {
     }
 
     companion object {
+        const val REMINDER_MODE_HOURS = "HOURS"
+        const val REMINDER_MODE_DATETIME = "DATETIME"
+        const val DEFAULT_GEMINI_MODEL_MODE = "gemini-3.5-flash-lite"
+        val REMINDER_PRESET_HOURS = listOf(1, 6, 24)
         private const val KEY_GEMINI_API_KEY = "gemini_api_key"
         private const val KEY_WIFI_ONLY = "wifi_only"
         private const val KEY_AUTO_UPDATE_YTDLP = "auto_update_ytdlp"
@@ -47,6 +51,12 @@ class EncryptedSettingsManager(private val context: Context) {
         private const val KEY_SHOW_USE_WHEN_CUES = "show_use_when_cues"
         private const val KEY_HAS_COMPLETED_ONBOARDING = "has_completed_onboarding"
         private const val KEY_SHARE_ANONYMOUS_DIAGNOSTICS = "share_anonymous_diagnostics"
+        private const val KEY_REMINDER_DELAY_HOURS = "reminder_delay_hours"
+        private const val KEY_REMINDER_MODE = "reminder_mode"
+        private const val KEY_REMINDER_TARGET_EPOCH_MS = "reminder_target_epoch_ms"
+        private const val KEY_LAST_DAILY_UPDATE_CHECK_DATE = "last_daily_update_check_date"
+        private const val KEY_LAST_NOTIFIED_APP_UPDATE_VERSION = "last_notified_app_update_version"
+        private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
     }
 
     var geminiApiKey: String
@@ -110,7 +120,8 @@ class EncryptedSettingsManager(private val context: Context) {
 
     var geminiModelMode: String
         get() {
-            val raw = prefs.getString(KEY_GEMINI_MODEL_MODE, "AUTO") ?: "AUTO"
+            val raw = prefs.getString(KEY_GEMINI_MODEL_MODE, DEFAULT_GEMINI_MODEL_MODE)
+                ?: DEFAULT_GEMINI_MODEL_MODE
             return if (raw.equals("gemini-4-hydrogen", ignoreCase = true)) "AUTO" else raw
         }
         set(value) {
@@ -137,6 +148,51 @@ class EncryptedSettingsManager(private val context: Context) {
     var shareAnonymousDiagnostics: Boolean
         get() = prefs.getBoolean(KEY_SHARE_ANONYMOUS_DIAGNOSTICS, false)
         set(value) = prefs.edit().putBoolean(KEY_SHARE_ANONYMOUS_DIAGNOSTICS, value).apply()
+
+    var reminderDelayHours: Int
+        get() = prefs.getInt(KEY_REMINDER_DELAY_HOURS, 6).coerceIn(1, 168)
+        set(value) = prefs.edit().putInt(KEY_REMINDER_DELAY_HOURS, value.coerceIn(1, 168)).apply()
+
+    var reminderMode: String
+        get() = prefs.getString(KEY_REMINDER_MODE, "HOURS") ?: "HOURS"
+        set(value) = prefs.edit().putString(KEY_REMINDER_MODE, if (value == "DATETIME") "DATETIME" else "HOURS").apply()
+
+    var reminderTargetEpochMs: Long
+        get() = prefs.getLong(KEY_REMINDER_TARGET_EPOCH_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_REMINDER_TARGET_EPOCH_MS, value.coerceAtLeast(0L)).apply()
+
+    var lastDailyUpdateCheckDate: String
+        get() = prefs.getString(KEY_LAST_DAILY_UPDATE_CHECK_DATE, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_DAILY_UPDATE_CHECK_DATE, value).apply()
+
+    var lastNotifiedAppUpdateVersion: String
+        get() = prefs.getString(KEY_LAST_NOTIFIED_APP_UPDATE_VERSION, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_LAST_NOTIFIED_APP_UPDATE_VERSION, value).apply()
+
+    var lastSeenVersionCode: Int
+        get() = prefs.getInt(KEY_LAST_SEEN_VERSION_CODE, 0)
+        set(value) = prefs.edit().putInt(KEY_LAST_SEEN_VERSION_CODE, value).apply()
+
+    fun computeReminderDelayMs(nowMs: Long = System.currentTimeMillis()): Long {
+        if (reminderMode == "DATETIME" && reminderTargetEpochMs > 0L) {
+            var delta = reminderTargetEpochMs - nowMs
+            // If chosen date/time already passed, remind at the same time tomorrow
+            while (delta <= 60_000L) {
+                delta += 24L * 3600_000L
+            }
+            return delta
+        }
+        return reminderDelayHours.toLong() * 3600_000L
+    }
+
+    fun getReminderDisplayLabel(): String {
+        if (reminderMode == "DATETIME" && reminderTargetEpochMs > 0L) {
+            val fmt = java.text.SimpleDateFormat("MMM d, h:mm a", java.util.Locale.getDefault())
+            return fmt.format(java.util.Date(reminderTargetEpochMs))
+        }
+        val h = reminderDelayHours
+        return if (h == 1) "1 hour" else "$h hours"
+    }
 
     fun isApiKeyConfigured(): Boolean = geminiApiKey.isNotBlank()
 

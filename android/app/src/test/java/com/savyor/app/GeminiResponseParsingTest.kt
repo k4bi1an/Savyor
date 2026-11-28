@@ -3,6 +3,7 @@ package com.savyor.app
 import com.google.gson.Gson
 import com.savyor.app.data.remote.GeminiFilesClient
 import com.savyor.app.domain.model.GeminiReelAnalysis
+import com.savyor.app.domain.model.UnnamedProductHint
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -86,5 +87,46 @@ class GeminiResponseParsingTest {
         assertTrue(parsed.structuredContent!!.commands!!.first().contains("docker run"))
         assertNotNull(parsed.structuredContent?.codeSnippets)
         assertTrue(parsed.structuredContent!!.codeSnippets!!.first().contains("CREATE EXTENSION"))
+    }
+
+    @Test
+    fun testIdentifiedProductParsingWithGroundingAndConfidence() {
+        val hint = UnnamedProductHint(
+            timestampSec = 4,
+            visualDescription = "Curved monitor light bar with wireless puck",
+            category = "Desk gear"
+        )
+        val sureJson = """
+        {
+          "candidates": [{
+            "content": {
+              "parts": [{"text": "{\"name\": \"BenQ ScreenBar Halo\", \"confidence\": \"FOR_SURE\", \"reason\": \"Distinctive wireless rotary controller puck\", \"search_url\": \"\"}"}]
+            },
+            "groundingMetadata": {
+              "groundingChunks": [{"web": {"uri": "https://www.benq.com/en-us/lighting/monitor-light/screenbar-halo.html"}}]
+            }
+          }]
+        }
+        """.trimIndent()
+
+        val sureProd = client.parseIdentifiedProductResponse(sureJson, hint)
+        assertNotNull(sureProd)
+        assertEquals("BenQ ScreenBar Halo", sureProd!!.name)
+        assertEquals("FOR_SURE", sureProd.confidence)
+        assertEquals("https://www.benq.com/en-us/lighting/monitor-light/screenbar-halo.html", sureProd.searchUrl)
+
+        val maybeJson = """
+        {
+          "candidates": [{
+            "content": {
+              "parts": [{"text": "{\"name\": \"Generic Minimalist LED Bar\", \"confidence\": \"MAYBE\", \"reason\": \"Similar silhouette but no visible logo\", \"search_url\": \"\"}"}]
+            }
+          }]
+        }
+        """.trimIndent()
+        val maybeProd = client.parseIdentifiedProductResponse(maybeJson, hint)
+        assertNotNull(maybeProd)
+        assertEquals("MAYBE", maybeProd!!.confidence)
+        assertTrue(maybeProd.searchUrl.contains("google.com/search?q="))
     }
 }

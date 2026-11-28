@@ -128,7 +128,7 @@ class SeedDataTest {
             processingState = "COMPLETED"
         )
 
-        // 3. Reel 3: Creative & Design (Multilingual Hindi + English)
+        // 3. Reel 3: Design & UI (Multilingual Hindi + English)
         val sc3 = "DeoRFIMOVtn"
         val dir3 = File(context.filesDir, "snapshots/$sc3").apply { mkdirs() }
         val thumb3 = File(dir3, "thumb.webp").apply { createPlaceholderWebp(this, "60FPS MOTION\nGRAPHICS", Color.rgb(40, 80, 70)) }
@@ -143,7 +143,7 @@ class SeedDataTest {
             sourceLanguage = "Hindi + English",
             title = "Cinematic 60fps AI Motion Transitions in After Effects",
             summary = "A comprehensive workflow guide for creating fluid 60fps keyframe transitions with custom cubic bezier curves and motion blur compensation.",
-            category = "Creative & Design",
+            category = "Design & UI",
             tags = gson.toJson(listOf("aftereffects", "motion", "vfx", "animation")),
             transcript = "[0:00] Stop using default easy-ease curves for fast transitions. [0:06] Open the speed graph and snap the outgoing tangent to 80 percent. [0:14] Turn on native motion blur and render in ProRes 422.",
             originalTranscript = "[0:00] Agar aap default easy-ease use kar rahe ho to transition sluggish lagti hai. [0:06] Speed graph open karke outgoing tangent ko 80 percent push karo. [0:14] Motion blur enable karke ProRes 422 render nikalo.",

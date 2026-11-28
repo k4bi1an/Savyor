@@ -141,6 +141,9 @@ class SavyorE2ETest {
         assertNotNull("Reel must exist in DB", queuedReel)
         assertEquals("QUEUED", queuedReel?.processingState)
 
+        // Cancel the live WorkManager task before running TestListenableWorkerBuilder synchronously
+        androidx.work.WorkManager.getInstance(context).cancelUniqueWork("process_reel_$shortcode").result.get()
+
         // 3. Execute Worker via TestListenableWorkerBuilder
         val worker = TestListenableWorkerBuilder<ProcessReelWorker>(context)
             .setInputData(workDataOf(ProcessReelWorker.KEY_SHORTCODE to shortcode))

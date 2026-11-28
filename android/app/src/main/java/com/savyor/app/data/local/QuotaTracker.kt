@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 data class QuotaSnapshot(
@@ -91,6 +94,23 @@ class QuotaTracker(
         fun currentPacificDateKey(epochMillis: Long): String {
             val localDate: LocalDate = Instant.ofEpochMilli(epochMillis).atZone(PACIFIC_ZONE).toLocalDate()
             return localDate.toString()
+        }
+
+        /**
+         * Converts the next midnight Pacific Time quota reset instant into the user's local timezone (e.g., "1:30 PM").
+         */
+        fun formattedLocalResetTime(
+            epochMillis: Long = System.currentTimeMillis(),
+            localZone: ZoneId = ZoneId.systemDefault()
+        ): String {
+            val nextMidnightPt: ZonedDateTime = Instant.ofEpochMilli(epochMillis)
+                .atZone(PACIFIC_ZONE)
+                .toLocalDate()
+                .plusDays(1)
+                .atStartOfDay(PACIFIC_ZONE)
+            return nextMidnightPt
+                .withZoneSameInstant(localZone)
+                .format(DateTimeFormatter.ofPattern("h:mm a", Locale.getDefault()))
         }
     }
 

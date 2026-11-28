@@ -49,6 +49,8 @@ import com.savyor.app.ui.screens.library.LibraryViewModel
 import com.savyor.app.ui.screens.onboarding.OnboardingScreen
 import com.savyor.app.ui.screens.settings.SettingsScreen
 import com.savyor.app.ui.screens.settings.SettingsViewModel
+import com.savyor.app.ui.screens.update.UpdateScreen
+import com.savyor.app.ui.theme.LayoutGridOverlay
 import com.savyor.app.ui.theme.LocalSavyorColors
 import com.savyor.app.ui.theme.SavyorAppTheme
 import com.savyor.app.ui.theme.SavyorDisplayFamily
@@ -66,6 +68,7 @@ class MainActivity : ComponentActivity() {
     private val settingsViewModel: SettingsViewModel by viewModels()
     private val categoriesViewModel: ManageCategoriesViewModel by viewModels()
     private val targetRouteState = mutableStateOf<String?>(null)
+    private val showDebugGridState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -79,6 +82,7 @@ class MainActivity : ComponentActivity() {
         }
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if (isDark) 0xFF0D0D0F.toInt() else 0xFFFAFAFA.toInt()))
         targetRouteState.value = intent.getStringExtra("navigate_to")
+        showDebugGridState.value = intent.getBooleanExtra("debug_grid", false)
 
         setContent {
             val themeMode by SavyorThemeState.themeMode.collectAsState()
@@ -147,6 +151,9 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onNavigateToManageCategories = {
                                         navController.navigate(Screen.ManageCategories.route)
+                                    },
+                                    onNavigateToUpdate = {
+                                        navController.navigate(Screen.Update.route)
                                     }
                                 )
                             }
@@ -158,10 +165,19 @@ class MainActivity : ComponentActivity() {
                                     onNavigateToManageCategories = {
                                         navController.navigate(Screen.ManageCategories.route)
                                     },
+                                    onNavigateToUpdate = {
+                                        navController.navigate(Screen.Update.route)
+                                    },
                                     onReplayTutorial = {
                                         libraryViewModel.refreshOnboardingFlag()
                                         navController.popBackStack(Screen.Library.route, false)
                                     }
+                                )
+                            }
+
+                            composable(Screen.Update.route) {
+                                UpdateScreen(
+                                    onNavigateBack = { navController.popBackStack() }
                                 )
                             }
 
@@ -205,6 +221,10 @@ class MainActivity : ComponentActivity() {
                                 }
                             )
                         }
+
+                        if (showDebugGridState.value) {
+                            LayoutGridOverlay(visible = true)
+                        }
                     }
                 }
             }
@@ -217,6 +237,7 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         targetRouteState.value = intent?.getStringExtra("navigate_to")
+        showDebugGridState.value = intent?.getBooleanExtra("debug_grid", false) ?: false
         intent?.let { handleIncomingUrl(it) }
     }
 

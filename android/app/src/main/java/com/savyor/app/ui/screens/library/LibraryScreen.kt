@@ -5,11 +5,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -27,12 +31,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.PlayCircleOutline
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -60,12 +60,14 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -82,6 +84,8 @@ import com.savyor.app.data.local.entity.ReelEntity
 import com.savyor.app.ui.components.BulkImportSheet
 import com.savyor.app.ui.components.springPressClickable
 import com.savyor.app.ui.theme.*
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import java.io.File
 import kotlin.math.abs
@@ -90,6 +94,10 @@ import kotlin.math.roundToInt
 
 private const val DROP_TARGET_TRASH = "__TRASH__"
 private const val DROP_CAT_PREFIX = "__CAT__:"
+private val GridCardScrimBrush = Brush.verticalGradient(
+    0.42f to Color.Transparent,
+    1.00f to Color.Black.copy(alpha = 0.78f)
+)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -97,11 +105,11 @@ fun LibraryScreen(
     viewModel: LibraryViewModel,
     onNavigateToDetail: (String) -> Unit,
     onNavigateToSettings: () -> Unit,
-    onNavigateToManageCategories: () -> Unit = {}
+    onNavigateToManageCategories: () -> Unit = {},
+    onNavigateToUpdate: () -> Unit = {}
 ) {
     val colors = LocalSavyorColors.current
     val categories by viewModel.categories.collectAsState()
-    val reels by viewModel.reels.collectAsState()
     val baseFilteredReels by viewModel.baseFilteredReels.collectAsState()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
     val selectedStatus by viewModel.selectedStatus.collectAsState()
@@ -220,12 +228,57 @@ fun LibraryScreen(
 
     val searchFocusRequester = remember { FocusRequester() }
     val snackbarHostState = remember { SnackbarHostState() }
-    val chipListState = rememberLazyListState()
+    val density = LocalDensity.current
+    val tabScrollState = rememberScrollState()
 
-    var orderedCategories by remember(categories) { mutableStateOf(categories) }
+    // Scrollable Row category tab strip + content-space drag-and-drop (never disposes offscreen tabs)
+    var orderedCategories by remember { mutableStateOf(categories) }
     var draggingCategoryId by remember { mutableStateOf<Long?>(null) }
-    var dragCatFingerX by remember { mutableFloatStateOf(0f) }
-    val catChipBounds = remember { mutableStateMapOf<Long, Rect>() }
+    var dragCatFingerViewportX by remember { mutableFloatStateOf(0f) }
+    var draggedChipWidthPx by remember { mutableFloatStateOf(0f) }
+    var dropCatInsertIndex by remember { mutableIntStateOf(-1) }
+    var stripViewportCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var stripContentCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    var stripViewportBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    val catChipContentSpans = remember { mutableStateMapOf<Long, CategoryChipSpan>() }
+    val tabKeyContentSpans = remember { mutableStateMapOf<String, CategoryChipSpan>() }
+
+    LaunchedEffect(categories, draggingCategoryId) {
+        if (draggingCategoryId == null) {
+            orderedCategories = categories
+        }
+    }
+
+    // Gentle auto-scroll of category strip while dragging near left/right edges
+    LaunchedEffect(draggingCategoryId) {
+        while (draggingCategoryId != null) {
+            val viewportWidth = stripViewportCoords?.size?.width?.toFloat() ?: 0f
+            if (viewportWidth > 0f) {
+                val edgeZone = with(density) { 56.dp.toPx() }
+                val delta = when {
+                    dragCatFingerViewportX > viewportWidth - edgeZone -> with(density) { 6.dp.toPx() }
+                    dragCatFingerViewportX < edgeZone -> -with(density) { 6.dp.toPx() }
+                    else -> 0f
+                }
+                if (delta != 0f) {
+                    val consumed = tabScrollState.scrollBy(delta)
+                    if (consumed != 0f) {
+                        val contentX = dragCatFingerViewportX + tabScrollState.value
+                        val nextInsert = CategoryDragMath.computeInsertIndex(
+                            orderedIds = orderedCategories.map { it.id },
+                            contentSpans = catChipContentSpans,
+                            fingerContentX = contentX
+                        )
+                        if (nextInsert != dropCatInsertIndex) {
+                            dropCatInsertIndex = nextInsert
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                    }
+                }
+            }
+            delay(16L)
+        }
+    }
 
     val categoryPages = remember(orderedCategories) {
         listOf("All") + orderedCategories.map { it.name }
@@ -234,21 +287,88 @@ fun LibraryScreen(
         initialPage = categoryPages.indexOf(selectedCategory).coerceAtLeast(0),
         pageCount = { categoryPages.size }
     )
+    var isProgrammaticTabJump by remember { mutableStateOf(false) }
 
-    LaunchedEffect(pagerState.currentPage, categoryPages) {
-        val pageCategory = categoryPages.getOrNull(pagerState.currentPage) ?: "All"
-        if (pageCategory != selectedCategory) {
-            viewModel.selectCategory(pageCategory)
-        }
-        chipListState.animateScrollToItem(pagerState.currentPage.coerceAtMost((categoryPages.size - 1).coerceAtLeast(0)))
+    // Instant visual highlight without intermediate-page flashes during multi-tab jumps
+    val activeTabCategory = if (isProgrammaticTabJump) {
+        selectedCategory
+    } else {
+        categoryPages.getOrNull(pagerState.currentPage) ?: selectedCategory
     }
 
-    LaunchedEffect(selectedCategory, categoryPages) {
-        val targetIndex = categoryPages.indexOf(selectedCategory)
+    val latestCategoryPages by rememberUpdatedState(categoryPages)
+    val latestSelectedCategory by rememberUpdatedState(selectedCategory)
+    val latestIsProgrammaticJump by rememberUpdatedState(isProgrammaticTabJump)
+
+    // Swipe-to-ViewModel sync: ONLY commits once a user swipe settles (never during programmatic jumps)
+    LaunchedEffect(pagerState) {
+        snapshotFlow { Triple(pagerState.settledPage, pagerState.currentPage, pagerState.isScrollInProgress) }
+            .distinctUntilChanged()
+            .collect { (settled, current, inProgress) ->
+                if (!latestIsProgrammaticJump && !inProgress && settled == current) {
+                    val pageCategory = latestCategoryPages.getOrNull(settled) ?: "All"
+                    if (pageCategory != latestSelectedCategory) {
+                        viewModel.selectCategory(pageCategory)
+                    }
+                }
+            }
+    }
+
+    // Keep pager pinned to selectedCategory when category list reorders or changes
+    LaunchedEffect(categoryPages) {
+        val targetIndex = categoryPages.indexOf(latestSelectedCategory)
+        if (targetIndex >= 0 && targetIndex != pagerState.currentPage && !pagerState.isScrollInProgress) {
+            isProgrammaticTabJump = true
+            try {
+                pagerState.scrollToPage(targetIndex)
+            } finally {
+                isProgrammaticTabJump = false
+            }
+        }
+    }
+
+    // Tab-click / ViewModel-to-Pager sync: jump cleanly without feedback loops or intermediate grid jank
+    LaunchedEffect(selectedCategory) {
+        val pages = latestCategoryPages
+        val targetIndex = pages.indexOf(selectedCategory)
         if (targetIndex >= 0 && targetIndex != pagerState.currentPage) {
-            pagerState.animateScrollToPage(
-                page = targetIndex,
-                animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
+            isProgrammaticTabJump = true
+            try {
+                val distance = abs(targetIndex - pagerState.currentPage)
+                if (distance > 2) {
+                    pagerState.scrollToPage(targetIndex)
+                } else {
+                    pagerState.animateScrollToPage(
+                        page = targetIndex,
+                        animationSpec = tween(durationMillis = 180, easing = FastOutSlowInEasing)
+                    )
+                }
+            } finally {
+                isProgrammaticTabJump = false
+            }
+        }
+    }
+
+    // Smoothly keep the active tab comfortably inside the strip viewport when activeTabCategory changes
+    LaunchedEffect(activeTabCategory) {
+        if (draggingCategoryId != null) return@LaunchedEffect
+        val span = tabKeyContentSpans[activeTabCategory] ?: return@LaunchedEffect
+        val viewportWidth = stripViewportCoords?.size?.width?.toFloat() ?: return@LaunchedEffect
+        if (viewportWidth <= 0f) return@LaunchedEffect
+        val marginPx = with(density) { 28.dp.toPx() }
+        val currentScroll = tabScrollState.value.toFloat()
+        val targetScroll = when {
+            activeTabCategory == "All" -> 0
+            span.left < currentScroll + marginPx ->
+                (span.left - marginPx).roundToInt().coerceIn(0, tabScrollState.maxValue)
+            span.right > currentScroll + viewportWidth - marginPx ->
+                (span.right - viewportWidth + marginPx).roundToInt().coerceIn(0, tabScrollState.maxValue)
+            else -> null
+        }
+        if (targetScroll != null && targetScroll != tabScrollState.value) {
+            tabScrollState.animateScrollTo(
+                value = targetScroll,
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
             )
         }
     }
@@ -266,7 +386,6 @@ fun LibraryScreen(
         }
     }
 
-    val density = LocalDensity.current
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val listBottomPadding = navBarBottom + 104.dp
 
@@ -305,7 +424,7 @@ fun LibraryScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(54.dp)
-                                .padding(start = 18.dp, end = 8.dp),
+                                .padding(start = SavyorPageMargin, end = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -319,9 +438,9 @@ fun LibraryScreen(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 val viewIcon = when (viewMode) {
-                                    ViewMode.GRID -> Icons.Rounded.GridView
-                                    ViewMode.LIST -> Icons.Rounded.ViewAgenda
-                                    ViewMode.COMPACT -> Icons.Rounded.ViewHeadline
+                                    ViewMode.GRID -> Icons.Outlined.GridView
+                                    ViewMode.LIST -> Icons.Outlined.ViewAgenda
+                                    ViewMode.COMPACT -> Icons.Outlined.ViewHeadline
                                 }
                                 IconButton(
                                     onClick = {
@@ -333,7 +452,7 @@ fun LibraryScreen(
                                         imageVector = viewIcon,
                                         contentDescription = "Cycle View",
                                         tint = colors.inkPrimary,
-                                        modifier = Modifier.size(21.dp)
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                                 IconButton(
@@ -343,132 +462,185 @@ fun LibraryScreen(
                                     }
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Settings,
+                                        imageVector = Icons.Outlined.Settings,
                                         contentDescription = "Settings",
                                         tint = colors.inkPrimary,
-                                        modifier = Modifier.size(21.dp)
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
                             }
                         }
 
-                        // Borderless Category Tab Strip (All, Topics..., +)
-                        LazyRow(
-                            state = chipListState,
-                            userScrollEnabled = draggingCategoryId == null,
-                            contentPadding = PaddingValues(horizontal = 18.dp),
-                            horizontalArrangement = Arrangement.spacedBy(20.dp),
-                            verticalAlignment = Alignment.CenterVertically,
+                        // Borderless Category Tab Strip (All, Topics..., +) in stationary scrollable Row
+                        val latestOrderedCategories by rememberUpdatedState(orderedCategories)
+                        val gapHalfPx = with(density) { 10.dp.toPx() }
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(top = 2.dp, bottom = 8.dp)
-                        ) {
-                            item(key = "cat_all") {
-                                CategoryTextTab(
-                                    text = "All",
-                                    selected = selectedCategory == "All",
-                                    onClick = {
-                                        if (draggingCategoryId == null) {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            viewModel.selectCategory("All")
-                                        }
-                                    }
-                                )
-                            }
-                            items(orderedCategories, key = { it.id }) { cat ->
-                                val isDraggingCat = draggingCategoryId == cat.id
-                                var chipCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
-                                val chipScale by animateFloatAsState(
-                                    targetValue = if (isDraggingCat) 1.06f else 1f,
-                                    animationSpec = spring(
-                                        dampingRatio = Spring.DampingRatioNoBouncy,
-                                        stiffness = Spring.StiffnessMedium
-                                    ),
-                                    label = "cat_reorder_scale"
-                                )
-                                DisposableEffect(cat.id) {
-                                    onDispose { catChipBounds.remove(cat.id) }
+                                .testTag("category_tab_strip")
+                                .onGloballyPositioned { coords ->
+                                    stripViewportCoords = coords
+                                    stripViewportBoundsInRoot = coords.boundsInRoot()
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .animateItemPlacement(
-                                            spring(
-                                                dampingRatio = Spring.DampingRatioNoBouncy,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            )
-                                        )
-                                        .graphicsLayer {
-                                            scaleX = chipScale
-                                            scaleY = chipScale
-                                            alpha = if (isDraggingCat) 0.85f else 1f
-                                        }
-                                        .onGloballyPositioned { coords ->
-                                            chipCoords = coords
-                                            catChipBounds[cat.id] = coords.boundsInRoot()
-                                        }
-                                        .pointerInput(cat.id) {
-                                            detectDragGesturesAfterLongPress(
-                                                onDragStart = { localOffset ->
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    draggingCategoryId = cat.id
-                                                    dragCatFingerX = chipCoords?.localToRoot(localOffset)?.x ?: 0f
-                                                },
-                                                onDrag = { change, dragAmount ->
-                                                    change.consume()
-                                                    dragCatFingerX += dragAmount.x
-                                                    val currentIdx = orderedCategories.indexOfFirst { it.id == cat.id }
-                                                    if (currentIdx >= 0) {
-                                                        val targetEntry = catChipBounds.entries.firstOrNull { (otherId, rect) ->
-                                                            otherId != cat.id && dragCatFingerX in rect.left..rect.right
-                                                        }
-                                                        if (targetEntry != null) {
-                                                            val targetIdx = orderedCategories.indexOfFirst { it.id == targetEntry.key }
-                                                            if (targetIdx >= 0 && targetIdx != currentIdx) {
-                                                                val mutable = orderedCategories.toMutableList()
-                                                                val moved = mutable.removeAt(currentIdx)
-                                                                mutable.add(targetIdx, moved)
-                                                                orderedCategories = mutable
-                                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                            }
-                                                        }
-                                                    }
-                                                },
-                                                onDragEnd = {
-                                                    draggingCategoryId = null
-                                                    viewModel.reorderCategories(orderedCategories.map { it.id })
-                                                },
-                                                onDragCancel = {
-                                                    draggingCategoryId = null
-                                                    orderedCategories = categories
+                                .pointerInput(Unit) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = { startOffset ->
+                                            val currentList = latestOrderedCategories
+                                            val contentX = startOffset.x + tabScrollState.value
+                                            val hitCat = currentList.firstOrNull { cat ->
+                                                val span = catChipContentSpans[cat.id] ?: return@firstOrNull false
+                                                contentX in (span.left - gapHalfPx)..(span.right + gapHalfPx)
+                                            }
+                                            if (hitCat != null) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                draggingCategoryId = hitCat.id
+                                                draggedChipWidthPx = catChipContentSpans[hitCat.id]?.width ?: with(density) { 96.dp.toPx() }
+                                                dragCatFingerViewportX = startOffset.x.coerceIn(0f, size.width.toFloat())
+                                                dropCatInsertIndex = CategoryDragMath.computeInsertIndex(
+                                                    orderedIds = currentList.map { it.id },
+                                                    contentSpans = catChipContentSpans,
+                                                    fingerContentX = contentX
+                                                )
+                                            }
+                                        },
+                                        onDrag = { change, _ ->
+                                            if (draggingCategoryId != null) {
+                                                change.consume()
+                                                val viewportW = size.width.toFloat().coerceAtLeast(1f)
+                                                dragCatFingerViewportX = change.position.x.coerceIn(0f, viewportW)
+                                                val contentX = dragCatFingerViewportX + tabScrollState.value
+                                                val nextInsert = CategoryDragMath.computeInsertIndex(
+                                                    orderedIds = latestOrderedCategories.map { it.id },
+                                                    contentSpans = catChipContentSpans,
+                                                    fingerContentX = contentX
+                                                )
+                                                if (nextInsert != dropCatInsertIndex) {
+                                                    dropCatInsertIndex = nextInsert
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 }
-                                            )
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            val draggedId = draggingCategoryId
+                                            val currentList = latestOrderedCategories
+                                            val contentX = dragCatFingerViewportX + tabScrollState.value
+                                            val rawTarget = if (draggedId != null) {
+                                                CategoryDragMath.computeInsertIndex(
+                                                    orderedIds = currentList.map { it.id },
+                                                    contentSpans = catChipContentSpans,
+                                                    fingerContentX = contentX
+                                                )
+                                            } else {
+                                                -1
+                                            }
+                                            draggingCategoryId = null
+                                            dropCatInsertIndex = -1
+                                            if (draggedId != null && rawTarget >= 0) {
+                                                val reordered = CategoryDragMath.applyReorder(
+                                                    items = currentList,
+                                                    idSelector = { it.id },
+                                                    draggedId = draggedId,
+                                                    rawInsertIndex = rawTarget
+                                                )
+                                                if (reordered !== currentList && reordered != currentList) {
+                                                    orderedCategories = reordered
+                                                    viewModel.reorderCategories(reordered.map { it.id })
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                }
+                                            }
+                                        },
+                                        onDragCancel = {
+                                            draggingCategoryId = null
+                                            dropCatInsertIndex = -1
                                         }
+                                    )
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(tabScrollState, enabled = draggingCategoryId == null)
+                                    .onGloballyPositioned { stripContentCoords = it }
+                                    .padding(horizontal = SavyorPageMargin)
+                                    .padding(top = 2.dp, bottom = 8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(20.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier.onGloballyPositioned { coords ->
+                                        val contentPos = stripContentCoords?.localPositionOf(coords, Offset.Zero)
+                                            ?: coords.positionInParent()
+                                        tabKeyContentSpans["All"] = CategoryChipSpan(
+                                            left = contentPos.x,
+                                            right = contentPos.x + coords.size.width.toFloat()
+                                        )
+                                    }
                                 ) {
                                     CategoryTextTab(
-                                        text = cat.name,
-                                        selected = selectedCategory == cat.name,
+                                        text = "All",
+                                        selected = activeTabCategory == "All",
                                         onClick = {
                                             if (draggingCategoryId == null) {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                viewModel.selectCategory(cat.name)
+                                                viewModel.selectCategory("All")
                                             }
                                         }
                                     )
                                 }
-                            }
-                            item(key = "cat_add_topic") {
+
+                                orderedCategories.forEach { cat ->
+                                    key(cat.id) {
+                                        val isDraggingCat = draggingCategoryId == cat.id
+                                        DisposableEffect(cat.id) {
+                                            onDispose {
+                                                catChipContentSpans.remove(cat.id)
+                                                tabKeyContentSpans.remove(cat.name)
+                                            }
+                                        }
+                                        Box(
+                                            modifier = Modifier
+                                                .onGloballyPositioned { coords ->
+                                                    val contentPos = stripContentCoords?.localPositionOf(coords, Offset.Zero)
+                                                        ?: coords.positionInParent()
+                                                    val span = CategoryChipSpan(
+                                                        left = contentPos.x,
+                                                        right = contentPos.x + coords.size.width.toFloat()
+                                                    )
+                                                    catChipContentSpans[cat.id] = span
+                                                    tabKeyContentSpans[cat.name] = span
+                                                }
+                                                .graphicsLayer {
+                                                    alpha = if (isDraggingCat) 0.22f else 1f
+                                                }
+                                        ) {
+                                            CategoryTextTab(
+                                                text = cat.name,
+                                                selected = activeTabCategory == cat.name,
+                                                onClick = {
+                                                    if (draggingCategoryId == null) {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        viewModel.selectCategory(cat.name)
+                                                    }
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+
                                 IconButton(
                                     onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showAddTopicDialog = true
+                                        if (draggingCategoryId == null) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showAddTopicDialog = true
+                                        }
                                     },
                                     modifier = Modifier.size(28.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Add,
+                                        imageVector = Icons.Outlined.Add,
                                         contentDescription = "Add Topic",
                                         tint = colors.inkMuted,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
@@ -477,7 +649,7 @@ fun LibraryScreen(
                 }
             }
         ) { innerPadding ->
-            val hasActiveFilters = searchQuery.isNotBlank() || starredOnly || selectedCategory != "All" ||
+            val hasSearchOrFilter = searchQuery.isNotBlank() || starredOnly ||
                 selectedStatus != "All" || dateFilter !is DateFilter.AnyTime
 
             Box(
@@ -487,6 +659,60 @@ fun LibraryScreen(
                     .nestedScroll(pullRefreshState.nestedScrollConnection)
             ) {
                 Column(modifier = Modifier.fillMaxSize()) {
+                    if (pendingAppUpdate != null) {
+                        val updateInfo = pendingAppUpdate!!
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.surfaceElevated,
+                            border = BorderStroke(1.dp, colors.borderSubtle),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = SavyorPageMargin, vertical = 6.dp)
+                                .clickable { onNavigateToUpdate() }
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(7.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.unreadFg)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Savyor v${updateInfo.versionName} available · View update",
+                                        fontFamily = SavyorSansFamily,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.dismissAppUpdate(updateInfo.versionName) },
+                                    modifier = Modifier.size(24.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Close,
+                                        contentDescription = "Dismiss update banner",
+                                        tint = colors.inkMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     if (bulkImportStatus.isRunning || bulkImportStatus.isPausedOnRateLimit) {
                         Row(
                             modifier = Modifier
@@ -512,8 +738,9 @@ fun LibraryScreen(
 
                     HorizontalPager(
                         state = pagerState,
-                        userScrollEnabled = draggingReel == null && draggingCategoryId == null,
+                        userScrollEnabled = draggingReel == null,
                         beyondBoundsPageCount = 1,
+                        key = { pageIndex -> categoryPages.getOrNull(pageIndex) ?: pageIndex },
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     ) { pageIndex ->
                         val pageCategory = categoryPages.getOrNull(pageIndex) ?: "All"
@@ -522,18 +749,14 @@ fun LibraryScreen(
                             else baseFilteredReels.filter { it.category == pageCategory }
                         }
 
-                        Crossfade(
-                            targetState = pageReels.isEmpty(),
-                            animationSpec = tween(180),
-                            label = "page_empty_crossfade"
-                        ) { isEmptyPage ->
-                            if (isEmptyPage) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .padding(bottom = listBottomPadding)
-                                ) {
-                                    if (hasActiveFilters) {
+                        if (pageReels.isEmpty()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(bottom = listBottomPadding)
+                            ) {
+                                when {
+                                    hasSearchOrFilter -> {
                                         EmptySearchView(
                                             query = searchQuery,
                                             onClearSearch = {
@@ -541,147 +764,132 @@ fun LibraryScreen(
                                                 viewModel.clearAllFilters()
                                             }
                                         )
-                                    } else {
+                                    }
+                                    pageCategory != "All" -> {
+                                        EmptyCategoryView(
+                                            categoryName = pageCategory,
+                                            onAddClick = { showAddSheet = true }
+                                        )
+                                    }
+                                    else -> {
                                         EmptyLibraryView(onAddClick = { showAddSheet = true })
                                     }
                                 }
-                            } else {
-                                AnimatedContent(
-                                    targetState = viewMode,
-                                    transitionSpec = {
-                                        fadeIn(tween(200)) togetherWith fadeOut(tween(160))
-                                    },
-                                    label = "view_mode_transition"
-                                ) { mode ->
-                                    when (mode) {
-                                        ViewMode.GRID -> {
-                                            LazyVerticalGrid(
-                                                columns = GridCells.Fixed(2),
-                                                userScrollEnabled = draggingReel == null && draggingCategoryId == null,
-                                                contentPadding = PaddingValues(
-                                                    top = 8.dp,
-                                                    bottom = listBottomPadding,
-                                                    start = 14.dp,
-                                                    end = 14.dp
-                                                ),
-                                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                                verticalArrangement = Arrangement.spacedBy(12.dp),
-                                                modifier = Modifier.fillMaxSize()
+                            }
+                        } else {
+                            when (viewMode) {
+                                ViewMode.GRID -> {
+                                    LazyVerticalGrid(
+                                        columns = GridCells.Fixed(2),
+                                        userScrollEnabled = draggingReel == null,
+                                        contentPadding = PaddingValues(
+                                            top = 8.dp,
+                                            bottom = listBottomPadding,
+                                            start = SavyorPageMargin,
+                                            end = SavyorPageMargin
+                                        ),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        items(pageReels, key = { it.id }, contentType = { "grid_card" }) { reel ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .reelDragSource(
+                                                        reel = reel,
+                                                        isDragging = draggingReel?.shortcode == reel.shortcode,
+                                                        dragScale = 0.94f,
+                                                        onStartDrag = ::startReelDrag,
+                                                        onMoveDrag = ::moveReelDrag,
+                                                        onEndDrag = ::endReelDrag,
+                                                        onCancelDrag = ::cancelReelDrag
+                                                    )
                                             ) {
-                                                items(pageReels, key = { it.id }) { reel ->
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .animateItemPlacement(
-                                                                spring(
-                                                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                                                    stiffness = Spring.StiffnessMediumLow
-                                                                )
-                                                            )
-                                                            .reelDragSource(
-                                                                reel = reel,
-                                                                isDragging = draggingReel?.shortcode == reel.shortcode,
-                                                                dragScale = 0.94f,
-                                                                onStartDrag = ::startReelDrag,
-                                                                onMoveDrag = ::moveReelDrag,
-                                                                onEndDrag = ::endReelDrag,
-                                                                onCancelDrag = ::cancelReelDrag
-                                                            )
-                                                    ) {
-                                                        ReelGridCard(
-                                                            reel = reel,
-                                                            clickEnabled = draggingReel == null,
-                                                            onClick = { onNavigateToDetail(reel.shortcode) },
-                                                            onRetry = { viewModel.retryReel(reel.cleanUrl) }
-                                                        )
-                                                    }
-                                                }
+                                                ReelGridCard(
+                                                    reel = reel,
+                                                    clickEnabled = draggingReel == null,
+                                                    onClick = { onNavigateToDetail(reel.shortcode) },
+                                                    onRetry = { viewModel.retryReel(reel.cleanUrl) }
+                                                )
                                             }
                                         }
+                                    }
+                                }
 
-                                        ViewMode.LIST -> {
-                                            LazyColumn(
-                                                userScrollEnabled = draggingReel == null && draggingCategoryId == null,
-                                                contentPadding = PaddingValues(
-                                                    top = 8.dp,
-                                                    bottom = listBottomPadding,
-                                                    start = 14.dp,
-                                                    end = 14.dp
-                                                ),
-                                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                                modifier = Modifier.fillMaxSize()
+                                ViewMode.LIST -> {
+                                    LazyColumn(
+                                        userScrollEnabled = draggingReel == null,
+                                        contentPadding = PaddingValues(
+                                            top = 8.dp,
+                                            bottom = listBottomPadding,
+                                            start = SavyorPageMargin,
+                                            end = SavyorPageMargin
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        items(pageReels, key = { it.id }, contentType = { "list_row" }) { reel ->
+                                            Box(
+                                                modifier = Modifier
+                                                    .reelDragSource(
+                                                        reel = reel,
+                                                        isDragging = draggingReel?.shortcode == reel.shortcode,
+                                                        dragScale = 0.96f,
+                                                        onStartDrag = ::startReelDrag,
+                                                        onMoveDrag = ::moveReelDrag,
+                                                        onEndDrag = ::endReelDrag,
+                                                        onCancelDrag = ::cancelReelDrag
+                                                    )
                                             ) {
-                                                items(pageReels, key = { it.id }) { reel ->
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .animateItemPlacement(
-                                                                spring(
-                                                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                                                    stiffness = Spring.StiffnessMediumLow
-                                                                )
-                                                            )
-                                                            .reelDragSource(
-                                                                reel = reel,
-                                                                isDragging = draggingReel?.shortcode == reel.shortcode,
-                                                                dragScale = 0.96f,
-                                                                onStartDrag = ::startReelDrag,
-                                                                onMoveDrag = ::moveReelDrag,
-                                                                onEndDrag = ::endReelDrag,
-                                                                onCancelDrag = ::cancelReelDrag
-                                                            )
-                                                    ) {
-                                                        ReelListRow(
-                                                            reel = reel,
-                                                            clickEnabled = draggingReel == null,
-                                                            onClick = { onNavigateToDetail(reel.shortcode) },
-                                                            onRetry = { viewModel.retryReel(reel.cleanUrl) }
-                                                        )
-                                                    }
-                                                }
+                                                ReelListRow(
+                                                    reel = reel,
+                                                    clickEnabled = draggingReel == null,
+                                                    onClick = { onNavigateToDetail(reel.shortcode) },
+                                                    onRetry = { viewModel.retryReel(reel.cleanUrl) }
+                                                )
                                             }
                                         }
+                                    }
+                                }
 
-                                        ViewMode.COMPACT -> {
-                                            LazyColumn(
-                                                userScrollEnabled = draggingReel == null && draggingCategoryId == null,
-                                                contentPadding = PaddingValues(
-                                                    top = 8.dp,
-                                                    bottom = listBottomPadding,
-                                                    start = 16.dp,
-                                                    end = 16.dp
-                                                ),
-                                                modifier = Modifier.fillMaxSize()
+                                ViewMode.COMPACT -> {
+                                    LazyColumn(
+                                        userScrollEnabled = draggingReel == null,
+                                        contentPadding = PaddingValues(
+                                            top = 8.dp,
+                                            bottom = listBottomPadding,
+                                            start = SavyorPageMargin,
+                                            end = SavyorPageMargin
+                                        ),
+                                        modifier = Modifier.fillMaxSize()
+                                    ) {
+                                        itemsIndexed(
+                                            pageReels,
+                                            key = { _, item -> item.id },
+                                            contentType = { _, _ -> "compact_row" }
+                                        ) { index, reel ->
+                                            Column(
+                                                modifier = Modifier
+                                                    .reelDragSource(
+                                                        reel = reel,
+                                                        isDragging = draggingReel?.shortcode == reel.shortcode,
+                                                        dragScale = 0.98f,
+                                                        onStartDrag = ::startReelDrag,
+                                                        onMoveDrag = ::moveReelDrag,
+                                                        onEndDrag = ::endReelDrag,
+                                                        onCancelDrag = ::cancelReelDrag
+                                                    )
                                             ) {
-                                                itemsIndexed(pageReels, key = { _, item -> item.id }) { index, reel ->
-                                                    Column(
-                                                        modifier = Modifier
-                                                            .animateItemPlacement(
-                                                                spring(
-                                                                    dampingRatio = Spring.DampingRatioNoBouncy,
-                                                                    stiffness = Spring.StiffnessMediumLow
-                                                                )
-                                                            )
-                                                            .reelDragSource(
-                                                                reel = reel,
-                                                                isDragging = draggingReel?.shortcode == reel.shortcode,
-                                                                dragScale = 0.98f,
-                                                                onStartDrag = ::startReelDrag,
-                                                                onMoveDrag = ::moveReelDrag,
-                                                                onEndDrag = ::endReelDrag,
-                                                                onCancelDrag = ::cancelReelDrag
-                                                            )
-                                                    ) {
-                                                        ReelCompactRow(
-                                                            reel = reel,
-                                                            clickEnabled = draggingReel == null,
-                                                            onClick = { onNavigateToDetail(reel.shortcode) }
-                                                        )
-                                                        if (index < pageReels.lastIndex) {
-                                                            HorizontalDivider(
-                                                                color = colors.hairlineSubtle,
-                                                                thickness = 0.5.dp
-                                                            )
-                                                        }
-                                                    }
+                                                ReelCompactRow(
+                                                    reel = reel,
+                                                    clickEnabled = draggingReel == null,
+                                                    onClick = { onNavigateToDetail(reel.shortcode) }
+                                                )
+                                                if (index < pageReels.lastIndex) {
+                                                    HorizontalDivider(
+                                                        color = colors.hairlineSubtle,
+                                                        thickness = 0.5.dp
+                                                    )
                                                 }
                                             }
                                         }
@@ -760,10 +968,10 @@ fun LibraryScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Tune,
+                            imageVector = Icons.Outlined.Tune,
                             contentDescription = "Filter & Sort",
                             tint = if (activeFilterCount > 0) colors.inkPrimary else colors.inkSecondary,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                         if (activeFilterCount > 0) {
                             Box(
@@ -785,10 +993,10 @@ fun LibraryScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Search,
+                            imageVector = Icons.Outlined.Search,
                             contentDescription = "Search",
                             tint = colors.inkMuted,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(19.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Box(
@@ -831,10 +1039,10 @@ fun LibraryScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Clear,
+                                    imageVector = Icons.Outlined.Close,
                                     contentDescription = "Clear Search",
                                     tint = colors.inkMuted,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
@@ -853,10 +1061,10 @@ fun LibraryScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Add,
+                            imageVector = Icons.Outlined.Add,
                             contentDescription = "Add Reel",
                             tint = colors.ctaFg,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(20.dp)
                         )
                     }
                 }
@@ -923,18 +1131,31 @@ fun LibraryScreen(
                 .padding(bottom = 76.dp)
         )
 
-        // Side Rotating Category Slider + Bottom Muted-Red Trash Drop Target (while dragging a Reel)
+        // Neutral dim scrim behind drag-to-topic & Trash targets (no blur)
+        AnimatedVisibility(
+            visible = draggingReel != null,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(120)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.56f))
+            )
+        }
+
+        // Right-aligned "Move to" Category Column + Bottom Muted-Red Trash Drop Target (while dragging a Reel)
         SideRotatingCategorySlider(
             visible = draggingReel != null,
             categories = orderedCategories,
             currentCategory = draggingReel?.category.orEmpty(),
-            fingerYInRoot = dragFingerInRoot.y,
             hoveredKey = hoveredTargetKey,
             onRegisterBounds = { key, rect -> dropTargetBounds[key] = rect },
             onUnregisterBounds = { key -> dropTargetBounds.remove(key) },
             modifier = Modifier
                 .align(Alignment.CenterEnd)
-                .padding(end = 12.dp)
+                .padding(end = SavyorPageMargin)
         )
 
         AnimatedVisibility(
@@ -998,13 +1219,19 @@ fun LibraryScreen(
             }
         }
 
-        // Smooth Damped-Spring Floating Drag Ghost
+        // Smooth Damped-Spring Floating Drag Ghost (clears right-edge topic column when hovering)
         draggingReel?.let { dragged ->
             val rootOffset = rootCoords?.positionInRoot() ?: Offset.Zero
             val localFinger = smoothGhostFinger - rootOffset
             val ghostWidthPx = with(density) { 184.dp.toPx() }
             val ghostHeightPx = with(density) { 52.dp.toPx() }
-            val ghostX = (localFinger.x - ghostWidthPx / 2f).roundToInt()
+            val rightZoneThreshold = (rootCoords?.size?.width ?: 1080) * 0.52f
+            val baseX = if (localFinger.x > rightZoneThreshold) {
+                localFinger.x - ghostWidthPx - with(density) { 20.dp.toPx() }
+            } else {
+                localFinger.x - ghostWidthPx / 2f
+            }
+            val ghostX = baseX.coerceAtLeast(with(density) { SavyorPageMargin.toPx() }).roundToInt()
             val ghostY = (localFinger.y - ghostHeightPx - with(density) { 26.dp.toPx() }).roundToInt()
 
             Surface(
@@ -1038,7 +1265,7 @@ fun LibraryScreen(
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Default.PlayCircleOutline,
+                                imageVector = Icons.Outlined.PlayCircle,
                                 contentDescription = null,
                                 tint = colors.inkMuted,
                                 modifier = Modifier.size(18.dp)
@@ -1057,6 +1284,70 @@ fun LibraryScreen(
                         modifier = Modifier.weight(1f)
                     )
                 }
+            }
+        }
+
+        // Overlay for horizontal Category Tab drag ghost + smooth "|" insertion bar
+        val draggedCat = draggingCategoryId?.let { id -> orderedCategories.firstOrNull { it.id == id } }
+        val stripBounds = stripViewportBoundsInRoot
+        if (draggedCat != null && stripBounds != null) {
+            val rootOffset = rootCoords?.positionInRoot() ?: Offset.Zero
+            val stripLeftInRoot = stripBounds.left - rootOffset.x
+            val stripWidth = stripBounds.width.coerceAtLeast(1f)
+            val barContentX = CategoryDragMath.computeInsertBarContentX(
+                orderedIds = orderedCategories.map { it.id },
+                contentSpans = catChipContentSpans,
+                insertIdx = dropCatInsertIndex,
+                fallbackGapPx = with(density) { 10.dp.toPx() }
+            )
+            val smoothCatViewportX by animateFloatAsState(
+                targetValue = dragCatFingerViewportX,
+                animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                label = "cat_ghost_x"
+            )
+
+            if (barContentX != null) {
+                val barViewportX = (barContentX - tabScrollState.value.toFloat())
+                    .coerceIn(with(density) { 8.dp.toPx() }, stripWidth - with(density) { 8.dp.toPx() })
+                val smoothBarX by animateFloatAsState(
+                    targetValue = stripLeftInRoot + barViewportX,
+                    animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMedium),
+                    label = "cat_bar_x"
+                )
+                val barY = (stripBounds.center.y - rootOffset.y - with(density) { 12.dp.toPx() }).roundToInt()
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset(smoothBarX.roundToInt(), barY) }
+                        .width(3.dp)
+                        .height(22.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(colors.unreadFg)
+                        .testTag("category_drop_bar")
+                )
+            }
+
+            val chipWidth = draggedChipWidthPx.coerceAtLeast(with(density) { 64.dp.toPx() })
+            val ghostPad = with(density) { 12.dp.toPx() }
+            val ghostX = (stripLeftInRoot + smoothCatViewportX - (chipWidth / 2f))
+                .coerceIn(stripLeftInRoot + ghostPad, (stripLeftInRoot + stripWidth - chipWidth - ghostPad).coerceAtLeast(stripLeftInRoot + ghostPad))
+                .roundToInt()
+            val ghostY = (stripBounds.top - rootOffset.y - with(density) { 6.dp.toPx() }).roundToInt()
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = colors.surfaceElevated,
+                shadowElevation = 8.dp,
+                modifier = Modifier
+                    .offset { IntOffset(ghostX, ghostY) }
+                    .testTag("category_drag_ghost")
+            ) {
+                Text(
+                    text = draggedCat.name,
+                    fontFamily = SavyorSansFamily,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.inkPrimary,
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                )
             }
         }
     }
@@ -1170,10 +1461,7 @@ fun LibraryScreen(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 viewModel.toggleStarredOnly()
                             },
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = colors.ctaFg,
-                                checkedTrackColor = colors.ctaBg
-                            )
+                            colors = savyorSwitchColors(colors)
                         )
                     }
                 }
@@ -1407,13 +1695,13 @@ fun LibraryScreen(
                     .padding(bottom = 20.dp)
             ) {
                 Text(
-                    text = "Save from Instagram",
+                    text = "Save a Reel or video",
                     style = MaterialTheme.typography.titleLarge,
                     color = colors.inkPrimary
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Paste an Instagram Reel or /p/ post link to extract permanent notes.",
+                    text = "Paste an Instagram, TikTok, or YouTube link to extract permanent notes.",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary
                 )
@@ -1421,7 +1709,7 @@ fun LibraryScreen(
                 OutlinedTextField(
                     value = inputUrl,
                     onValueChange = { inputUrl = it },
-                    placeholder = { Text("https://www.instagram.com/reel/...", fontSize = 13.sp) },
+                    placeholder = { Text("https://www.instagram.com/reel/... or YouTube/TikTok", fontSize = 13.sp) },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -1546,8 +1834,7 @@ fun LibraryScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = { viewModel.downloadAndInstallPendingUpdate() },
-                    enabled = !isDownloadingAppUpdate,
+                    onClick = { onNavigateToUpdate() },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.ctaBg,
                         contentColor = colors.ctaFg
@@ -1555,7 +1842,7 @@ fun LibraryScreen(
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
-                        if (isDownloadingAppUpdate) "Downloading..." else "Update Now",
+                        text = "View update",
                         fontFamily = SavyorSansFamily,
                         fontWeight = FontWeight.Medium
                     )
@@ -1579,6 +1866,11 @@ private fun CategoryTextTab(
     onClick: () -> Unit
 ) {
     val colors = LocalSavyorColors.current
+    val underlineAlpha by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = tween(durationMillis = 150, easing = FastOutSlowInEasing),
+        label = "tab_underline_alpha"
+    )
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
@@ -1589,15 +1881,19 @@ private fun CategoryTextTab(
             text = text,
             fontFamily = SavyorSansFamily,
             fontSize = 13.5.sp,
-            fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+            fontWeight = FontWeight.Medium,
             color = if (selected) colors.inkPrimary else colors.inkMuted
         )
         Spacer(modifier = Modifier.height(5.dp))
         Box(
             modifier = Modifier
-                .width(if (selected) 20.dp else 0.dp)
+                .width(20.dp)
                 .height(1.5.dp)
-                .background(if (selected) colors.inkPrimary else Color.Transparent)
+                .graphicsLayer {
+                    alpha = underlineAlpha
+                    scaleX = if (underlineAlpha > 0.05f) 0.5f + 0.5f * underlineAlpha else 0.5f
+                }
+                .background(colors.inkPrimary)
         )
     }
 }
@@ -1638,7 +1934,6 @@ private fun SideRotatingCategorySlider(
     visible: Boolean,
     categories: List<CategoryEntity>,
     currentCategory: String,
-    fingerYInRoot: Float,
     hoveredKey: String?,
     onRegisterBounds: (String, Rect) -> Unit,
     onUnregisterBounds: (String) -> Unit,
@@ -1653,54 +1948,50 @@ private fun SideRotatingCategorySlider(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMediumLow
             )
-        ) { it },
-        exit = fadeOut(tween(120)) + slideOutHorizontally(tween(140)) { it },
+        ) { it / 2 },
+        exit = fadeOut(tween(120)) + slideOutHorizontally(tween(140)) { it / 2 },
         modifier = modifier
     ) {
         Column(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.padding(vertical = 8.dp)
+            modifier = Modifier
+                .width(176.dp)
+                .heightIn(max = 440.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(vertical = 8.dp)
         ) {
+            Text(
+                text = "Move to",
+                fontFamily = SavyorSansFamily,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                color = Color.White.copy(alpha = 0.85f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            )
+
             categories.forEach { cat ->
                 val dropKey = "$DROP_CAT_PREFIX${cat.name}"
                 val isHovered = hoveredKey == dropKey
                 val isCurrent = currentCategory == cat.name
-                var centerY by remember { mutableFloatStateOf(0f) }
 
                 DisposableEffect(dropKey) {
                     onDispose { onUnregisterBounds(dropKey) }
                 }
 
-                // Smooth arc outward toward center + subtle rotation near the user's thumb
-                val deltaY = abs(fingerYInRoot - centerY)
-                val normalizedProximity = if (fingerYInRoot > 0f && centerY > 0f) {
-                    exp(-(deltaY * deltaY) / (2f * 160f * 160f))
-                } else {
-                    0f
-                }
-                val arcOffsetX by animateFloatAsState(
-                    targetValue = -(normalizedProximity * 26f) - (if (isHovered) 10f else 0f),
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
-                    label = "slider_arc_x"
-                )
                 val pillScale by animateFloatAsState(
-                    targetValue = if (isHovered) 1.12f else 1f + (normalizedProximity * 0.05f),
+                    targetValue = if (isHovered) 1.04f else 1f,
                     animationSpec = spring(
                         dampingRatio = Spring.DampingRatioNoBouncy,
                         stiffness = Spring.StiffnessMedium
                     ),
                     label = "slider_scale"
                 )
-                val tiltDeg = if (centerY > 0f && fingerYInRoot > 0f) {
-                    ((centerY - fingerYInRoot) / 40f).coerceIn(-6f, 6f) * normalizedProximity
-                } else 0f
 
                 Surface(
-                    shape = RoundedCornerShape(18.dp),
+                    shape = RoundedCornerShape(12.dp),
                     color = when {
                         isHovered -> colors.ctaBg
                         isCurrent -> colors.surfaceElevated
@@ -1708,30 +1999,42 @@ private fun SideRotatingCategorySlider(
                     },
                     shadowElevation = if (isHovered) 6.dp else 2.dp,
                     modifier = Modifier
+                        .fillMaxWidth()
                         .graphicsLayer {
-                            translationX = arcOffsetX
                             scaleX = pillScale
                             scaleY = pillScale
-                            rotationZ = tiltDeg
                         }
                         .onGloballyPositioned { coords ->
-                            val bounds = coords.boundsInRoot()
-                            centerY = bounds.center.y
-                            onRegisterBounds(dropKey, bounds)
+                            onRegisterBounds(dropKey, coords.boundsInRoot())
                         }
-                        .height(36.dp)
+                        .height(38.dp)
                 ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 14.dp),
-                        contentAlignment = Alignment.Center
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
                             text = cat.name,
                             fontFamily = SavyorSansFamily,
-                            fontSize = 12.5.sp,
+                            fontSize = 13.sp,
                             fontWeight = FontWeight.Medium,
-                            color = if (isHovered) colors.ctaFg else colors.inkPrimary
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = if (isHovered) colors.ctaFg else colors.inkPrimary,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (isCurrent) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Icon(
+                                imageVector = Icons.Outlined.Check,
+                                contentDescription = "Current topic",
+                                tint = if (isHovered) colors.ctaFg else colors.inkSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1903,22 +2206,29 @@ fun ReelGridCard(
                 CircularProgressPercentRing(progress = progress)
             }
         } else {
-            if (!reel.thumbnailPath.isNullOrBlank() && File(reel.thumbnailPath).exists()) {
+            var thumbLoadFailed by remember(reel.thumbnailPath) { mutableStateOf(false) }
+            val hasThumbPath = !reel.thumbnailPath.isNullOrBlank() && !thumbLoadFailed
+            if (hasThumbPath) {
                 val context = LocalContext.current
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(File(reel.thumbnailPath))
-                        .crossfade(true)
+                val imageRequest = remember(reel.thumbnailPath) {
+                    ImageRequest.Builder(context)
+                        .data(File(reel.thumbnailPath!!))
+                        .memoryCacheKey(reel.thumbnailPath)
+                        .allowHardware(true)
                         .size(540, 720)
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
                     contentDescription = reel.title,
+                    onError = { thumbLoadFailed = true },
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
             } else {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = Icons.Default.PlayCircleOutline,
+                        imageVector = Icons.Outlined.PlayCircle,
                         contentDescription = null,
                         tint = colors.inkMuted.copy(alpha = 0.35f),
                         modifier = Modifier.size(34.dp)
@@ -1930,15 +2240,10 @@ fun ReelGridCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            0.42f to Color.Transparent,
-                            1.00f to Color.Black.copy(alpha = 0.78f)
-                        )
-                    )
+                    .background(GridCardScrimBrush)
             )
 
-            // Quiet 6.dp unread dot (omitted once read/reviewed/tried)
+            // Quiet minimal 6.dp unread dot (omitted once read/reviewed/tried)
             if (!isFailed && reel.status.equals("UNREAD", ignoreCase = true)) {
                 Box(
                     modifier = Modifier
@@ -2045,7 +2350,7 @@ fun ReelListRow(
     onRetry: () -> Unit = {}
 ) {
     val colors = LocalSavyorColors.current
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(SavyorCardRadius)
     val isProcessing = reel.processingState in setOf("QUEUED", "DOWNLOADING", "UPLOADING", "ANALYZING", "FRAMES") ||
         reel.status.equals("PROCESSING", ignoreCase = true)
     val isFailed = reel.processingState == "FAILED" || reel.status.equals("FAILED", ignoreCase = true)
@@ -2061,38 +2366,45 @@ fun ReelListRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(SavyorCardInnerPadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .width(66.dp)
                     .height(88.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(SavyorCardNestedRadius))
                     .background(colors.surfaceRecessed),
                 contentAlignment = Alignment.Center
             ) {
+                var thumbLoadFailed by remember(reel.thumbnailPath) { mutableStateOf(false) }
+                val hasThumbPath = !reel.thumbnailPath.isNullOrBlank() && !thumbLoadFailed
                 if (isProcessing) {
                     CircularProgressPercentRing(
                         progress = processingProgressFraction(reel),
                         sizeDp = 42.dp,
                         strokeDp = 2.5.dp
                     )
-                } else if (!reel.thumbnailPath.isNullOrBlank() && File(reel.thumbnailPath).exists()) {
+                } else if (hasThumbPath) {
                     val context = LocalContext.current
-                    AsyncImage(
-                        model = ImageRequest.Builder(context)
-                            .data(File(reel.thumbnailPath))
-                            .crossfade(true)
+                    val imageRequest = remember(reel.thumbnailPath) {
+                        ImageRequest.Builder(context)
+                            .data(File(reel.thumbnailPath!!))
+                            .memoryCacheKey("list_${reel.thumbnailPath}")
+                            .allowHardware(true)
                             .size(300, 400)
-                            .build(),
+                            .build()
+                    }
+                    AsyncImage(
+                        model = imageRequest,
                         contentDescription = reel.title,
+                        onError = { thumbLoadFailed = true },
                         modifier = Modifier.fillMaxSize(),
                         contentScale = ContentScale.Crop
                     )
                 } else {
                     Icon(
-                        imageVector = Icons.Default.PlayCircleOutline,
+                        imageVector = Icons.Outlined.PlayCircle,
                         contentDescription = null,
                         tint = colors.inkMuted.copy(alpha = 0.4f),
                         modifier = Modifier.size(24.dp)
@@ -2216,6 +2528,8 @@ fun ReelCompactRow(
                 .background(colors.surfaceRecessed),
             contentAlignment = Alignment.Center
         ) {
+            var thumbLoadFailed by remember(reel.thumbnailPath) { mutableStateOf(false) }
+            val hasThumbPath = !reel.thumbnailPath.isNullOrBlank() && !thumbLoadFailed
             if (isProcessing) {
                 CircularProgressPercentRing(
                     progress = processingProgressFraction(reel),
@@ -2223,21 +2537,26 @@ fun ReelCompactRow(
                     strokeDp = 2.dp,
                     showText = false
                 )
-            } else if (!reel.thumbnailPath.isNullOrBlank() && File(reel.thumbnailPath).exists()) {
+            } else if (hasThumbPath) {
                 val context = LocalContext.current
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(File(reel.thumbnailPath))
-                        .crossfade(true)
+                val imageRequest = remember(reel.thumbnailPath) {
+                    ImageRequest.Builder(context)
+                        .data(File(reel.thumbnailPath!!))
+                        .memoryCacheKey("compact_${reel.thumbnailPath}")
+                        .allowHardware(true)
                         .size(160, 160)
-                        .build(),
+                        .build()
+                }
+                AsyncImage(
+                    model = imageRequest,
                     contentDescription = reel.title,
+                    onError = { thumbLoadFailed = true },
                     modifier = Modifier.fillMaxSize(),
                     contentScale = ContentScale.Crop
                 )
             } else {
                 Icon(
-                    imageVector = Icons.Default.PlayCircleOutline,
+                    imageVector = Icons.Outlined.PlayCircle,
                     contentDescription = null,
                     tint = colors.inkMuted.copy(alpha = 0.4f),
                     modifier = Modifier.size(20.dp)
@@ -2345,7 +2664,7 @@ fun EmptyLibraryView(onAddClick: () -> Unit) {
                 ),
                 shape = RoundedCornerShape(14.dp)
             ) {
-                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Save Reel", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
             }
@@ -2370,7 +2689,7 @@ fun EmptySearchView(
             verticalArrangement = Arrangement.Center
         ) {
             Icon(
-                imageVector = Icons.Rounded.Search,
+                imageVector = Icons.Outlined.Search,
                 contentDescription = null,
                 tint = colors.inkMuted.copy(alpha = 0.5f),
                 modifier = Modifier.size(40.dp)
@@ -2390,11 +2709,79 @@ fun EmptySearchView(
                 modifier = Modifier.padding(horizontal = 24.dp)
             )
             Spacer(modifier = Modifier.height(16.dp))
-            FilledTonalButton(
+            TextButton(
                 onClick = onClearSearch,
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text("Clear search", fontFamily = SavyorSansFamily, fontSize = 13.sp, color = colors.inkPrimary)
+                Text(
+                    text = if (query.isNotBlank()) "Clear search" else "Clear filters",
+                    fontFamily = SavyorSansFamily,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.inkPrimary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyCategoryView(
+    categoryName: String,
+    onAddClick: () -> Unit
+) {
+    val colors = LocalSavyorColors.current
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = colors.surfaceCard,
+                modifier = Modifier.size(64.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Outlined.FolderOpen,
+                        contentDescription = null,
+                        tint = colors.inkPrimary,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Nothing in $categoryName yet",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.inkPrimary,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = "Share a Reel or video to save it here",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(horizontal = 24.dp)
+            )
+            Spacer(modifier = Modifier.height(18.dp))
+            Button(
+                onClick = onAddClick,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.ctaBg,
+                    contentColor = colors.ctaFg
+                ),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Save Video", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
             }
         }
     }

@@ -3,6 +3,8 @@ package com.savyor.app.ui.theme
 import android.app.Activity
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SwitchColors
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -112,3 +114,17 @@ fun SavyorTheme(
         content = content
     )
 }
+
+/**
+ * Calm flat matte Switch styling with zero border outline ring.
+ */
+@Composable
+fun savyorSwitchColors(colors: SavyorColors = LocalSavyorColors.current): SwitchColors =
+    SwitchDefaults.colors(
+        checkedThumbColor = colors.ctaFg,
+        checkedTrackColor = colors.ctaBg,
+        checkedBorderColor = Color.Transparent,
+        uncheckedThumbColor = colors.inkMuted,
+        uncheckedTrackColor = colors.surfaceRecessed,
+        uncheckedBorderColor = Color.Transparent
+    )

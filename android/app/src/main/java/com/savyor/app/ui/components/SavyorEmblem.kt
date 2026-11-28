@@ -23,7 +23,9 @@ fun SavyorMiniEmblem(
     modifier: Modifier = Modifier,
     size: Dp = 32.dp
 ) {
-    val shape = RoundedCornerShape(10.dp)
+    val cornerRadius = (size * 0.28f).coerceAtLeast(8.dp)
+    val glyphSize = size * 0.58f
+    val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
             .size(size)
@@ -31,7 +33,7 @@ fun SavyorMiniEmblem(
             .background(Color(0xFF17171B)),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.size(18.dp)) {
+        Canvas(modifier = Modifier.size(glyphSize)) {
             val sx = this.size.width / 24f
             val sy = this.size.height / 24f
             val path = Path().apply {

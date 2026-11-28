@@ -165,7 +165,8 @@ class BulkImportWorker(
         )
 
         val summary = runner.runSequentially(urls) { completed, total, currentUrl ->
-            val sc = WorkManagerScheduler.extractShortcode(currentUrl).orEmpty()
+            val sc = com.savyor.app.data.remote.PlatformUrlParser.parseSync(currentUrl)?.storageKey
+                ?: WorkManagerScheduler.extractShortcode(currentUrl).orEmpty()
             BulkImportState.update(
                 BulkImportStatus(
                     isRunning = true,

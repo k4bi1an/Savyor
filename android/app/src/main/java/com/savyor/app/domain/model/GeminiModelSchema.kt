@@ -40,6 +40,30 @@ data class RecipeStep(
 )
 
 @Keep
+data class UnnamedProductHint(
+    @SerializedName("timestamp_sec")
+    val timestampSec: Int = 0,
+    @SerializedName("slide_number")
+    val slideNumber: Int? = null,
+    @SerializedName("visual_description")
+    val visualDescription: String = "",
+    @SerializedName("category")
+    val category: String = ""
+)
+
+@Keep
+data class IdentifiedProduct(
+    @SerializedName("name")
+    val name: String,
+    @SerializedName("confidence")
+    val confidence: String = "MAYBE", // FOR_SURE | MAYBE
+    @SerializedName("reason")
+    val reason: String = "",
+    @SerializedName("search_url")
+    val searchUrl: String = ""
+)
+
+@Keep
 data class StructuredContent(
     @SerializedName("note_type")
     val noteType: String = "general", // recipe, tutorial, code, workout, listicle, product_review, concept_breakdown, travel_guide, general
@@ -65,6 +89,10 @@ data class StructuredContent(
     // Listicles / Recommendations
     @SerializedName("items")
     val items: List<String>? = null,
+
+    // Identified products via reverse image / visual search
+    @SerializedName("identified_products")
+    val identifiedProducts: List<IdentifiedProduct>? = null,
 
     // General sections
     @SerializedName("sections")
@@ -114,6 +142,9 @@ data class GeminiReelAnalysis(
 
     @SerializedName("structured_content")
     val structuredContent: StructuredContent? = null,
+
+    @SerializedName("unnamed_products")
+    val unnamedProducts: List<UnnamedProductHint>? = null,
 
     @Transient
     val modelUsed: String = ""

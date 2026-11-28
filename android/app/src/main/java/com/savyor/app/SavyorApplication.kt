@@ -10,6 +10,7 @@ import com.savyor.app.data.local.SavyorDatabase
 import com.savyor.app.data.local.SnapshotCacheManager
 import com.savyor.app.data.remote.AppUpdateManager
 import com.savyor.app.data.remote.YtDlpEngine
+import com.savyor.app.work.DailyUpdateCheckWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -37,6 +38,9 @@ class SavyorApplication : Application() {
                 SnapshotCacheManager.enforceSnapshotLruCap(filesDir)
 
                 val settings = EncryptedSettingsManager(this@SavyorApplication)
+                settings.lastSeenVersionCode = BuildConfig.VERSION_CODE
+                DailyUpdateCheckWorker.scheduleDailyAndCheckIfNewDay(this@SavyorApplication)
+
                 val engine = YtDlpEngine(this@SavyorApplication)
 
                 // Check yt-dlp update status on cold start (6h throttled, silent offline)

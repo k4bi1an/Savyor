@@ -13,6 +13,33 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.io.File
 
+/**
+ * Pure per-visit state guard ensuring UNREAD -> REVIEWED happens at most once per screen entry
+ * and never overwrites a user's manual status change (e.g., reverting back to UNREAD).
+ */
+class StatusAutoReviewGuard {
+    private val autoMarkedIds = mutableSetOf<String>()
+    private val manualOverrideIds = mutableSetOf<String>()
+
+    fun shouldAutoMarkReviewed(
+        reelId: String,
+        processingState: String,
+        currentStatus: String
+    ): Boolean {
+        if (reelId in autoMarkedIds || reelId in manualOverrideIds) return false
+        if (processingState == "COMPLETED" && currentStatus.equals("UNREAD", ignoreCase = true)) {
+            autoMarkedIds.add(reelId)
+            return true
+        }
+        return false
+    }
+
+    fun recordManualStatusChange(reelId: String) {
+        autoMarkedIds.add(reelId)
+        manualOverrideIds.add(reelId)
+    }
+}
+
 class ReelDetailViewModel(
     application: Application,
     private val shortcode: String
@@ -33,11 +60,31 @@ class ReelDetailViewModel(
     private val _showUseWhenCues = MutableStateFlow(settings.showUseWhenCues)
     val showUseWhenCues: StateFlow<Boolean> = _showUseWhenCues.asStateFlow()
 
+    private val statusAutoReviewGuard = StatusAutoReviewGuard()
+
     fun refreshPreferences() {
         _showUseWhenCues.value = settings.showUseWhenCues
     }
 
+    /**
+     * Auto-transitions UNREAD -> REVIEWED at most once per screen entry / ViewModel session.
+     * Never overwrites a status the user manually changed during this visit.
+     */
+    fun autoMarkReviewedIfNeeded(currentReel: ReelEntity) {
+        if (statusAutoReviewGuard.shouldAutoMarkReviewed(
+                reelId = currentReel.shortcode,
+                processingState = currentReel.processingState,
+                currentStatus = currentReel.status
+            )
+        ) {
+            viewModelScope.launch {
+                reelDao.updateStatus(currentReel.shortcode, "REVIEWED")
+            }
+        }
+    }
+
     fun updateStatus(newStatus: String) {
+        statusAutoReviewGuard.recordManualStatusChange(shortcode)
         viewModelScope.launch {
             reelDao.updateStatus(shortcode, newStatus)
         }

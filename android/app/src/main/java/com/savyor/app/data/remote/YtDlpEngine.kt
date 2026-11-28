@@ -92,6 +92,33 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                 msg.contains("WARNING: ffmpeg", ignoreCase = true)
         }
 
+        /**
+         * Strips noisy "WARNING: ffmpeg-location ... does not exist" lines emitted by youtubedl-android
+         * when ffmpeg binary isn't bundled, so real error reasons are surfaced cleanly.
+         */
+        fun cleanYtDlpErrorMessage(rawMessage: String?, isTikTok: Boolean = false): String {
+            val cleanedLines = rawMessage.orEmpty()
+                .lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .filterNot { line ->
+                    line.contains("ffmpeg-location", ignoreCase = true) ||
+                        line.startsWith("WARNING: ffmpeg", ignoreCase = true) ||
+                        line.contains("libffmpeg.so", ignoreCase = true)
+                }
+                .toList()
+            val joined = cleanedLines.joinToString(" ")
+            if (isTikTok && (joined.contains("private", ignoreCase = true) ||
+                    joined.contains("login", ignoreCase = true) ||
+                    joined.contains("unavailable", ignoreCase = true))
+            ) {
+                return "This TikTok video is private or unavailable"
+            }
+            return joined.ifBlank {
+                if (isTikTok) "Could not download media from TikTok" else "Could not download media from Instagram post"
+            }
+        }
+
         fun isPhotoOnlyError(errorMessage: String?): Boolean {
             val msg = errorMessage.orEmpty().lowercase()
             return msg.contains("there is no video in this post") ||
@@ -100,40 +127,180 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                 msg.contains("unsupported url") && msg.contains("/p/")
         }
 
+        fun extractInstagramVideoUrlFromHtml(html: String): String? {
+            Regex(""""video_url"\s*:\s*"(https:[^"]+)"""").find(html)?.let { m ->
+                val raw = m.groupValues[1].replace("\\u0026", "&").replace("\\/", "/")
+                if (raw.startsWith("http")) return raw
+            }
+            Regex("""<meta\s+(?:property|name)="og:video(?::secure_url)?"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+                .find(html)?.let { m ->
+                    val raw = m.groupValues[1].replace("&amp;", "&")
+                    if (raw.startsWith("http")) return raw
+                }
+            Regex("""<meta\s+content="([^"]+)"\s+(?:property|name)="og:video(?::secure_url)?"""", RegexOption.IGNORE_CASE)
+                .find(html)?.let { m ->
+                    val raw = m.groupValues[1].replace("&amp;", "&")
+                    if (raw.startsWith("http")) return raw
+                }
+            Regex("""<source[^>]*src="(https:[^"]+\.mp4[^"]*)"[^>]*>""", RegexOption.IGNORE_CASE)
+                .find(html)?.let { m ->
+                    val raw = m.groupValues[1].replace("&amp;", "&")
+                    if (raw.startsWith("http")) return raw
+                }
+            return null
+        }
+
         fun extractInstagramPostMediaFromHtml(html: String): Triple<List<String>, String, String> {
             val imageUrls = LinkedHashSet<String>()
+            val seenPaths = HashSet<String>()
             var caption = ""
             var creator = ""
 
-            // 1. Check embedded JSON arrays / display_url / edge_sidecar_to_children
-            Regex(""""display_url"\s*:\s*"(https:[^"]+)"""").findAll(html).forEach { m ->
-                val raw = m.groupValues[1].replace("\\u0026", "&").replace("\\/", "/")
-                if (raw.startsWith("http")) imageUrls.add(raw)
-            }
-            Regex(""""image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[\s*\{\s*[^}]*"url"\s*:\s*"(https:[^"]+)"""").findAll(html).forEach { m ->
-                val raw = m.groupValues[1].replace("\\u0026", "&").replace("\\/", "/")
-                if (raw.startsWith("http")) imageUrls.add(raw)
+            fun addIfValidImage(rawUrl: String) {
+                val clean = rawUrl
+                    .replace("\\\\u0026", "&")
+                    .replace("\\u0026", "&")
+                    .replace("\\\\/", "/")
+                    .replace("\\/", "/")
+                    .replace("&amp;", "&")
+                    .trim()
+                val lower = clean.lowercase()
+                if (!lower.startsWith("http")) return
+                if (lower.contains("rsrc.php") ||
+                    lower.contains("static.cdninstagram.com/rsrc") ||
+                    lower.contains("sprite") ||
+                    lower.contains("s150x150") ||
+                    lower.contains("t51.2885-19") ||
+                    lower.contains("t51.82787-19") ||
+                    lower.contains("profile_pic")
+                ) {
+                    return
+                }
+                val dedupKey = runCatching {
+                    val path = java.net.URI(clean).path.orEmpty()
+                    val fileName = path.substringAfterLast('/').trim()
+                    if (fileName.isNotBlank() && fileName.contains('.')) fileName.lowercase()
+                    else path.takeIf { it.isNotBlank() } ?: clean
+                }.getOrDefault(clean)
+                if (seenPaths.add(dedupKey)) {
+                    imageUrls.add(clean)
+                }
             }
 
-            // 2. Fallback to og:image meta tag
+            // 0. Parse Instagram embed contextJSON -> gql_data.shortcode_media (holds ALL carousel slides)
+            var parsedFromContextJson = false
+            extractJsonStringValue(html, "contextJSON")?.let { rawEscaped ->
+                runCatching {
+                    val unescapedCtx = JsonParser.parseString("\"$rawEscaped\"").asString
+                    val ctxObj = JsonParser.parseString(unescapedCtx).asJsonObject
+                    val mediaObj = ctxObj.getAsJsonObject("gql_data")?.getAsJsonObject("shortcode_media")
+                        ?: ctxObj.getAsJsonObject("context")?.getAsJsonObject("media")
+                    if (mediaObj != null) {
+                        val sidecarEdges = mediaObj.getAsJsonObject("edge_sidecar_to_children")
+                            ?.getAsJsonArray("edges")
+                        if (sidecarEdges != null && sidecarEdges.size() > 0) {
+                            sidecarEdges.forEach { edgeElem ->
+                                val node = runCatching { edgeElem.asJsonObject.getAsJsonObject("node") }.getOrNull()
+                                val disp = node?.get("display_url")?.asString
+                                if (!disp.isNullOrBlank()) {
+                                    addIfValidImage(disp)
+                                } else {
+                                    val resources = node?.getAsJsonArray("display_resources")
+                                    val best = resources?.lastOrNull()?.asJsonObject?.get("src")?.asString
+                                    if (!best.isNullOrBlank()) addIfValidImage(best)
+                                }
+                            }
+                        } else {
+                            mediaObj.get("display_url")?.asString?.let { addIfValidImage(it) }
+                        }
+
+                        if (caption.isBlank()) {
+                            val capEdges = mediaObj.getAsJsonObject("edge_media_to_caption")?.getAsJsonArray("edges")
+                            val capNode = capEdges?.firstOrNull()?.asJsonObject?.getAsJsonObject("node")
+                            caption = capNode?.get("text")?.asString?.trim().orEmpty()
+                        }
+                        if (creator.isBlank()) {
+                            creator = mediaObj.getAsJsonObject("owner")?.get("username")?.asString?.trim().orEmpty()
+                        }
+                        if (imageUrls.isNotEmpty()) {
+                            parsedFromContextJson = true
+                        }
+                    }
+                }
+            }
+
+            if (parsedFromContextJson) {
+                return Triple(imageUrls.toList().take(12), caption, creator)
+            }
+
+            // 1. Check embedded JSON arrays / display_url / display_resources / image_versions2
+            //    Normalize escaped slashes/quotes so nested JSON blocks also match cleanly.
+            val normalizedHtml = html
+                .replace("\\u0026", "&")
+                .replace("\\/", "/")
+                .replace("\\\"", "\"")
+            val searchTargets = listOf(html, normalizedHtml)
+            for (target in searchTargets) {
+                Regex(""""display_url"\s*:\s*"(https:[^"]+)"""").findAll(target).forEach { m ->
+                    addIfValidImage(m.groupValues[1])
+                }
+                Regex(""""display_resources"\s*:\s*\[\s*\{[^\]]*"src"\s*:\s*"(https:[^"]+)"""").findAll(target).forEach { m ->
+                    addIfValidImage(m.groupValues[1])
+                }
+                Regex(""""image_versions2"\s*:\s*\{\s*"candidates"\s*:\s*\[\s*\{\s*[^}]*"url"\s*:\s*"(https:[^"]+)"""").findAll(target).forEach { m ->
+                    addIfValidImage(m.groupValues[1])
+                }
+            }
+
+            // 2. Check embed HTML <img class="EmbeddedMediaImage" src="...">
+            Regex("""<img[^>]*class="[^"]*EmbeddedMediaImage[^"]*"[^>]*src="([^"]+)"""", RegexOption.IGNORE_CASE)
+                .findAll(html).forEach { m -> addIfValidImage(m.groupValues[1]) }
+            Regex("""<img[^>]*src="([^"]+)"[^>]*class="[^"]*EmbeddedMediaImage[^"]*"""", RegexOption.IGNORE_CASE)
+                .findAll(html).forEach { m -> addIfValidImage(m.groupValues[1]) }
+
+            // 3. Fallback to og:image / twitter:image meta tags (both attribute orders)
             if (imageUrls.isEmpty()) {
-                Regex("""<meta\s+(?:property|name)="og:image"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
-                    .findAll(html).forEach { m ->
-                        val raw = m.groupValues[1].replace("&amp;", "&")
-                        if (raw.startsWith("http")) imageUrls.add(raw)
+                Regex("""<meta\s+(?:property|name)="(?:og:image|twitter:image)"\s+content="([^"]+)"""", RegexOption.IGNORE_CASE)
+                    .findAll(html).forEach { m -> addIfValidImage(m.groupValues[1]) }
+                Regex("""<meta\s+content="([^"]+)"\s+(?:property|name)="(?:og:image|twitter:image)"""", RegexOption.IGNORE_CASE)
+                    .findAll(html).forEach { m -> addIfValidImage(m.groupValues[1]) }
+            }
+
+            // 4. Caption / creator from og:description or JSON (both attribute orders)
+            if (caption.isBlank()) {
+                (Regex("""<meta\s+(?:property|name)="og:description"\s+content="([^"]*)"""", RegexOption.IGNORE_CASE)
+                    .find(html)
+                    ?: Regex("""<meta\s+content="([^"]*)"\s+(?:property|name)="og:description"""", RegexOption.IGNORE_CASE)
+                        .find(html))?.let { m ->
+                        caption = m.groupValues[1].replace("&amp;", "&").replace("&quot;", "\"")
                     }
             }
-
-            // 3. Caption / creator from og:description or JSON
-            Regex("""<meta\s+(?:property|name)="og:description"\s+content="([^"]*)"""", RegexOption.IGNORE_CASE)
-                .find(html)?.let { m ->
-                    caption = m.groupValues[1].replace("&amp;", "&").replace("&quot;", "\"")
+            if (creator.isBlank()) {
+                Regex(""""username"\s*:\s*"([A-Za-z0-9._]+)"""").find(normalizedHtml)?.let { m ->
+                    creator = m.groupValues[1]
                 }
-            Regex(""""username"\s*:\s*"([A-Za-z0-9._]+)"""").find(html)?.let { m ->
-                creator = m.groupValues[1]
             }
 
-            return Triple(imageUrls.toList().take(10), caption, creator)
+            return Triple(imageUrls.toList().take(12), caption, creator)
+        }
+
+        private fun extractJsonStringValue(source: String, key: String): String? {
+            val keyMatch = Regex(""""${Regex.escape(key)}"\s*:\s*"""").find(source) ?: return null
+            val startIdx = keyMatch.range.last + 1
+            var i = startIdx
+            var escaped = false
+            while (i < source.length) {
+                val ch = source[i]
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    return source.substring(startIdx, i)
+                }
+                i++
+            }
+            return null
         }
     }
 
@@ -231,17 +398,35 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
         shortcode: String,
         onProgress: (Float, String) -> Unit
     ): ReelDownloadResult = withContext(Dispatchers.IO) {
+        val parsedPlatform = PlatformUrlParser.parseSync(url)?.platform
+        if (parsedPlatform?.isYouTube() == true) {
+            throw IllegalArgumentException("YouTube videos must not be downloaded with yt-dlp")
+        }
+        val isTikTok = parsedPlatform == SourcePlatform.TIKTOK || url.contains("tiktok.com", ignoreCase = true)
         init()
         val settings = EncryptedSettingsManager(context.applicationContext)
+        // For Instagram /p/ posts (especially multi-slide carousels), fetch carousel slides/embed media first
+        // because yt-dlp --no-playlist either fails on photo posts or drops slides 2..N.
+        if (!isTikTok && url.contains("/p/", ignoreCase = true)) {
+            val carouselResult = runCatching {
+                downloadPhotoCarouselPost(url, shortcode, onProgress)
+            }.getOrNull()
+            if (carouselResult != null) {
+                return@withContext carouselResult
+            }
+        }
         try {
-            executeDownload(url, shortcode, onProgress)
+            executeDownload(url, shortcode, isTikTok, onProgress)
         } catch (firstError: Exception) {
-            if (url.contains("/p/", ignoreCase = true) || isPhotoOnlyError(firstError.message)) {
-                val photoResult = runCatching {
+            if (!isTikTok && (url.contains("/p/", ignoreCase = true) ||
+                    url.contains("/share/", ignoreCase = true) ||
+                    isPhotoOnlyError(firstError.message))
+            ) {
+                val photoOrEmbedResult = runCatching {
                     downloadPhotoCarouselPost(url, shortcode, onProgress)
                 }.getOrNull()
-                if (photoResult != null) {
-                    return@withContext photoResult
+                if (photoOrEmbedResult != null) {
+                    return@withContext photoOrEmbedResult
                 }
             }
             val elapsedSinceCheck = System.currentTimeMillis() - settings.lastYtDlpUpdateCheckMs
@@ -250,9 +435,25 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                 Log.w(TAG, "Download failed (${firstError.message}); running self-healing yt-dlp update and retrying once...")
                 onProgress(0f, "Updating downloader engine...")
                 updateEngine()
-                executeDownload(url, shortcode, onProgress)
+                try {
+                    executeDownload(url, shortcode, isTikTok, onProgress)
+                } catch (retryError: Exception) {
+                    if (!isTikTok) {
+                        val fallbackResult = runCatching {
+                            downloadPhotoCarouselPost(url, shortcode, onProgress)
+                        }.getOrNull()
+                        if (fallbackResult != null) return@withContext fallbackResult
+                    }
+                    throw Exception(cleanYtDlpErrorMessage(retryError.message, isTikTok), retryError)
+                }
             } else {
-                throw firstError
+                if (!isTikTok) {
+                    val fallbackResult = runCatching {
+                        downloadPhotoCarouselPost(url, shortcode, onProgress)
+                    }.getOrNull()
+                    if (fallbackResult != null) return@withContext fallbackResult
+                }
+                throw Exception(cleanYtDlpErrorMessage(firstError.message, isTikTok), firstError)
             }
         }
     }
@@ -271,6 +472,7 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
     private fun executeDownload(
         url: String,
         shortcode: String,
+        isTikTok: Boolean,
         onProgress: (Float, String) -> Unit
     ): ReelDownloadResult {
         val startTime = System.currentTimeMillis()
@@ -282,7 +484,7 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
         var creatorUsername = ""
         var caption = ""
 
-        onProgress(0f, "Connecting to Instagram...")
+        onProgress(0f, if (isTikTok) "Connecting to TikTok..." else "Connecting to Instagram...")
 
         val request = YoutubeDLRequest(url).apply {
             buildDownloadOptions(outputTemplate, slowMobile).forEach { (flag, value) ->
@@ -345,7 +547,7 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
             if (isNonFatalFfmpegWarningWithValidOutput(executionError.message, videoFile)) {
                 Log.w(TAG, "Ignoring non-fatal ffmpeg-location warning; valid output exists (${videoFile!!.length()}B)")
             } else {
-                throw executionError
+                throw Exception(cleanYtDlpErrorMessage(executionError.message, isTikTok), executionError)
             }
         }
 
@@ -382,11 +584,14 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
         onProgress(15f, "Fetching post media...")
 
         val candidateUrls = listOf(
-            url,
-            "https://www.instagram.com/p/$shortcode/embed/captioned/"
+            "https://www.instagram.com/p/$shortcode/embed/captioned/",
+            "https://www.instagram.com/p/$shortcode/embed/",
+            "https://www.instagram.com/p/$shortcode/?__a=1&__d=dis",
+            url
         )
 
         var imageUrls = emptyList<String>()
+        var videoUrl: String? = null
         var caption = ""
         var creator = ""
 
@@ -395,6 +600,17 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                 .url(target)
                 .header("User-Agent", CHROME_UA)
                 .header("Accept-Language", "en-US,en;q=0.9")
+                .apply {
+                    if (target.contains("/embed")) {
+                        header("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8")
+                        header("Sec-Fetch-Dest", "iframe")
+                        header("Sec-Fetch-Mode", "navigate")
+                        header("Sec-Fetch-Site", "cross-site")
+                    } else if (target.contains("__a=1")) {
+                        header("X-IG-App-ID", "936619743392459")
+                        header("Accept", "*/*")
+                    }
+                }
                 .get()
                 .build()
             val html = runCatching {
@@ -403,17 +619,100 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                 }
             }.getOrDefault("")
             if (html.isNotBlank()) {
+                val foundVideo = extractInstagramVideoUrlFromHtml(html)
+                if (!foundVideo.isNullOrBlank() && videoUrl == null) {
+                    videoUrl = foundVideo
+                }
                 val (imgs, cap, cr) = extractInstagramPostMediaFromHtml(html)
-                if (imgs.isNotEmpty()) {
+                if (caption.isBlank() && cap.isNotBlank()) caption = cap
+                if (creator.isBlank() && cr.isNotBlank()) creator = cr
+                if (imgs.size > imageUrls.size) {
                     imageUrls = imgs
-                    if (caption.isBlank()) caption = cap
-                    if (creator.isBlank()) creator = cr
+                }
+                if (imageUrls.size > 1 || (imageUrls.isNotEmpty() && html.contains("contextJSON"))) {
                     break
                 }
             }
         }
 
-        if (imageUrls.isEmpty()) return null
+        if (caption.isBlank() || creator.isBlank()) {
+            runCatching {
+                val oembedReq = Request.Builder()
+                    .url("https://www.instagram.com/api/v1/oembed/?url=https://www.instagram.com/p/$shortcode/")
+                    .header("User-Agent", CHROME_UA)
+                    .get()
+                    .build()
+                http.newCall(oembedReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val obj = JsonParser.parseString(resp.body?.string().orEmpty()).asJsonObject
+                        if (caption.isBlank()) caption = obj.get("title")?.asString?.trim().orEmpty()
+                        if (creator.isBlank()) creator = obj.get("author_name")?.asString?.trim().orEmpty()
+                    }
+                }
+            }
+        }
+
+        // If HTML embed yielded a direct MP4 video_url (e.g., single-video /p/ post without carousel), download it directly
+        if (!videoUrl.isNullOrBlank() && imageUrls.size <= 1) {
+            val mp4File = File(downloadDir, "$shortcode.mp4")
+            val downloadedVideo = runCatching {
+                onProgress(35f, "Downloading post video...")
+                val vReq = Request.Builder().url(videoUrl).header("User-Agent", CHROME_UA).get().build()
+                http.newCall(vReq).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        val bytes = resp.body?.bytes()
+                        if (bytes != null && bytes.size > 1024) {
+                            mp4File.writeBytes(bytes)
+                            true
+                        } else false
+                    } else false
+                }
+            }.getOrDefault(false)
+            if (downloadedVideo && mp4File.exists() && mp4File.length() > 1024L) {
+                val elapsed = System.currentTimeMillis() - startTime
+                return ReelDownloadResult(
+                    videoFile = mp4File,
+                    creator = creator,
+                    caption = caption,
+                    durationMs = elapsed,
+                    fileSizeBytes = mp4File.length(),
+                    creatorUsername = creator
+                )
+            }
+        }
+
+        // Last resort for single photo post: /p/<shortcode>/media/?size=l direct CDN redirect
+        if (imageUrls.isEmpty()) {
+            val mediaFallbackUrl = "https://www.instagram.com/p/$shortcode/media/?size=l"
+            val directFile = File(downloadDir, "${shortcode}_slide_0.jpg")
+            val gotDirect = runCatching {
+                val req = Request.Builder().url(mediaFallbackUrl).header("User-Agent", CHROME_UA).get().build()
+                http.newCall(req).execute().use { resp ->
+                    val contentType = resp.header("Content-Type").orEmpty()
+                    if (resp.isSuccessful && contentType.startsWith("image/", ignoreCase = true)) {
+                        val bytes = resp.body?.bytes()
+                        if (bytes != null && bytes.size > 1024) {
+                            directFile.writeBytes(bytes)
+                            true
+                        } else false
+                    } else false
+                }
+            }.getOrDefault(false)
+            if (gotDirect) {
+                val elapsed = System.currentTimeMillis() - startTime
+                return ReelDownloadResult(
+                    videoFile = directFile,
+                    creator = creator,
+                    caption = caption,
+                    durationMs = elapsed,
+                    fileSizeBytes = directFile.length(),
+                    creatorUsername = creator,
+                    imageFiles = listOf(directFile),
+                    isPhotoPost = true
+                )
+            }
+            return null
+        }
 
         val downloadedImages = mutableListOf<File>()
         imageUrls.forEachIndexed { idx, imgUrl ->

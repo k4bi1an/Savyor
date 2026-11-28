@@ -57,6 +57,21 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _shareAnonymousDiagnostics = MutableStateFlow(settings.shareAnonymousDiagnostics)
     val shareAnonymousDiagnostics: StateFlow<Boolean> = _shareAnonymousDiagnostics.asStateFlow()
 
+    private val _reminderMode = MutableStateFlow(settings.reminderMode)
+    val reminderMode: StateFlow<String> = _reminderMode.asStateFlow()
+
+    private val _reminderDelayHours = MutableStateFlow(settings.reminderDelayHours)
+    val reminderDelayHours: StateFlow<Int> = _reminderDelayHours.asStateFlow()
+
+    private val _reminderTargetEpochMs = MutableStateFlow(settings.reminderTargetEpochMs)
+    val reminderTargetEpochMs: StateFlow<Long> = _reminderTargetEpochMs.asStateFlow()
+
+    private val _reminderDisplayLabel = MutableStateFlow(settings.getReminderDisplayLabel())
+    val reminderDisplayLabel: StateFlow<String> = _reminderDisplayLabel.asStateFlow()
+
+    private val _bufferedDiagnosticsCount = MutableStateFlow(AnonymousTelemetryReporter.getBufferedEventsCount(application))
+    val bufferedDiagnosticsCount: StateFlow<Int> = _bufferedDiagnosticsCount.asStateFlow()
+
     private val _quotaSnapshot = MutableStateFlow(quotaTracker.getSnapshot())
     val quotaSnapshot: StateFlow<QuotaSnapshot> = _quotaSnapshot.asStateFlow()
 
@@ -179,42 +194,14 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun downloadAndInstallAppUpdate() {
         val info = _availableAppUpdate.value ?: return
-        val existing = _downloadedApkFile.value
         val app = getApplication<Application>()
-        if (existing != null && existing.exists()) {
-            viewModelScope.launch { handleInstallLaunch(app, existing) }
-            return
-        }
-        if (_appUpdateStatus.value == "DOWNLOADING") return
-
-        _appUpdateStatus.value = "DOWNLOADING"
-        _appUpdateDownloadProgress.value = 0
         viewModelScope.launch {
-            val res = appUpdateManager.downloadApk(app, info) { pct, _, _ ->
-                _appUpdateDownloadProgress.value = pct
-            }
-            res.fold(
-                onSuccess = { apkFile ->
-                    _downloadedApkFile.value = apkFile
-                    _appUpdateStatus.value = "READY_TO_INSTALL"
-                    handleInstallLaunch(app, apkFile)
-                },
-                onFailure = { err ->
-                    _appUpdateStatus.value = "UPDATE_AVAILABLE"
-                    _backupRestoreMessage.emit("Download failed: ${err.message}")
+            when (val launch = appUpdateManager.openReleasePage(app, info)) {
+                is AppInstallLaunchResult.LaunchedInstaller -> Unit
+                is AppInstallLaunchResult.NeedsInstallPermission -> Unit
+                is AppInstallLaunchResult.Error -> {
+                    _backupRestoreMessage.emit("Could not open release: ${launch.message}")
                 }
-            )
-        }
-    }
-
-    private suspend fun handleInstallLaunch(app: Application, apkFile: File) {
-        when (val launch = appUpdateManager.launchInstaller(app, apkFile)) {
-            is AppInstallLaunchResult.LaunchedInstaller -> Unit
-            is AppInstallLaunchResult.NeedsInstallPermission -> {
-                _backupRestoreMessage.emit("Enable 'Allow from this source' for Savyor, then tap Install")
-            }
-            is AppInstallLaunchResult.Error -> {
-                _backupRestoreMessage.emit("Install failed: ${launch.message}")
             }
         }
     }
@@ -254,6 +241,57 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setShareAnonymousDiagnostics(enabled: Boolean) {
         settings.shareAnonymousDiagnostics = enabled
         _shareAnonymousDiagnostics.value = enabled
+        refreshDiagnosticsCount()
+    }
+
+    fun setReminderDelayHours(hours: Int) {
+        val safeHours = hours.coerceIn(1, 168)
+        settings.reminderMode = EncryptedSettingsManager.REMINDER_MODE_HOURS
+        settings.reminderDelayHours = safeHours
+        _reminderMode.value = settings.reminderMode
+        _reminderDelayHours.value = safeHours
+        _reminderDisplayLabel.value = settings.getReminderDisplayLabel()
+    }
+
+    fun setReminderCustomDateTime(targetEpochMs: Long) {
+        settings.reminderMode = EncryptedSettingsManager.REMINDER_MODE_DATETIME
+        settings.reminderTargetEpochMs = targetEpochMs
+        _reminderMode.value = settings.reminderMode
+        _reminderTargetEpochMs.value = targetEpochMs
+        _reminderDisplayLabel.value = settings.getReminderDisplayLabel()
+    }
+
+    fun refreshDiagnosticsCount() {
+        _bufferedDiagnosticsCount.value = AnonymousTelemetryReporter.getBufferedEventsCount(getApplication())
+    }
+
+    fun sendAnonymousDiagnostics() {
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            val count = AnonymousTelemetryReporter.getBufferedEventsCount(app)
+            if (count == 0) {
+                _backupRestoreMessage.emit("No buffered anonymous diagnostics to send")
+                return@launch
+            }
+            if (AnonymousTelemetryReporter.hasRemoteCollector()) {
+                val events = withContext(Dispatchers.IO) {
+                    AnonymousTelemetryReporter.readBufferedEvents(app)
+                }
+                if (events.isNotEmpty()) {
+                    AnonymousTelemetryReporter.clearBuffer(app)
+                    refreshDiagnosticsCount()
+                    _backupRestoreMessage.emit("Submitted $count anonymous diagnostic event(s)")
+                }
+            } else {
+                val opened = AnonymousTelemetryReporter.launchGitHubIssueReport(app)
+                if (opened) {
+                    AnonymousTelemetryReporter.clearBuffer(app)
+                    refreshDiagnosticsCount()
+                } else {
+                    _backupRestoreMessage.emit("Could not open browser for diagnostics report")
+                }
+            }
+        }
     }
 
     fun resetOnboardingForReplay() {

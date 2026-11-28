@@ -140,5 +140,12 @@ data class ReelEntity(
     val processingProgress: Int = 0,
 
     @ColumnInfo(name = "processing_detail")
-    val processingDetail: String? = null
+    val processingDetail: String? = null,
+
+    // Multi-platform support (Room v7)
+    @ColumnInfo(name = "source_platform")
+    val sourcePlatform: String = "INSTAGRAM",
+
+    @ColumnInfo(name = "duration_seconds")
+    val durationSeconds: Int? = null
 )

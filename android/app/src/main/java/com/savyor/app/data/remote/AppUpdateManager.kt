@@ -4,9 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import android.util.Log
-import androidx.core.content.FileProvider
 import com.google.gson.JsonArray
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
@@ -16,7 +14,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
-import java.io.FileOutputStream
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -59,6 +56,8 @@ class AppUpdateManager(
         private const val TAG = "AppUpdateManager"
         const val GITHUB_LATEST_RELEASE_URL =
             "https://api.github.com/repos/k4bi1an/Savyor/releases/latest"
+        const val GITHUB_RELEASES_PAGE_URL =
+            "https://github.com/k4bi1an/Savyor/releases/latest"
 
         fun cleanupCachedUpdates(cacheDir: File) {
             val updatesDir = File(cacheDir, "updates")
@@ -248,94 +247,17 @@ class AppUpdateManager(
         }
     }
 
-    suspend fun downloadApk(
-        context: Context,
-        updateInfo: AppUpdateInfo,
-        onProgress: (percent: Int, downloadedBytes: Long, totalBytes: Long) -> Unit
-    ): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
-            cleanupCachedUpdates(context.cacheDir)
-            val targetFile = File(updatesDir, "savyor-${updateInfo.versionName}.apk")
-
-            val req = Request.Builder()
-                .url(updateInfo.asset.downloadUrl)
-                .header("User-Agent", "Savyor-Android/${BuildConfig.VERSION_NAME}")
-                .get()
-                .build()
-
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    throw Exception("APK download failed (HTTP ${resp.code})")
-                }
-                val body = resp.body ?: throw Exception("Empty APK response body")
-                val totalBytes = body.contentLength().takeIf { it > 0L } ?: updateInfo.asset.sizeBytes
-
-                body.byteStream().use { input ->
-                    FileOutputStream(targetFile).use { output ->
-                        val buffer = ByteArray(16 * 1024)
-                        var downloaded = 0L
-                        var lastPct = -1
-                        while (true) {
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            downloaded += read
-                            val pct = if (totalBytes > 0L) {
-                                ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                            } else 0
-                            if (pct != lastPct) {
-                                lastPct = pct
-                                onProgress(pct, downloaded, totalBytes)
-                            }
-                        }
-                        output.flush()
-                    }
-                }
-            }
-
-            val expectedSha = updateInfo.asset.sha256
-            if (!expectedSha.isNullOrBlank()) {
-                val actualSha = computeSha256(targetFile)
-                if (!actualSha.equals(expectedSha, ignoreCase = true)) {
-                    targetFile.delete()
-                    throw SecurityException("APK SHA-256 verification failed")
-                }
-            }
-
-            targetFile
-        }
-    }
-
-    fun launchInstaller(context: Context, apkFile: File): AppInstallLaunchResult {
+    fun openReleasePage(context: Context, updateInfo: AppUpdateInfo): AppInstallLaunchResult {
         return try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                !context.packageManager.canRequestPackageInstalls()
-            ) {
-                val permIntent = Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${context.packageName}")
-                ).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                context.startActivity(permIntent)
-                return AppInstallLaunchResult.NeedsInstallPermission
+            val targetUrl = updateInfo.htmlUrl.ifBlank { GITHUB_RELEASES_PAGE_URL }
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-
-            val apkUri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                apkFile
-            )
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            context.startActivity(installIntent)
+            context.startActivity(viewIntent)
             AppInstallLaunchResult.LaunchedInstaller
         } catch (e: Exception) {
-            Log.e(TAG, "Failed launching APK installer: ${e.message}", e)
-            AppInstallLaunchResult.Error(e.message ?: "Could not open package installer")
+            Log.e(TAG, "Failed opening release page: ${e.message}", e)
+            AppInstallLaunchResult.Error(e.message ?: "Could not open release page")
         }
     }
 }

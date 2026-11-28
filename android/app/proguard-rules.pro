@@ -22,6 +22,19 @@
 -keep class com.savyor.app.data.remote.GeminiContent { *; }
 -keep class com.savyor.app.data.remote.GeminiPart { *; }
 -keep class com.savyor.app.data.remote.GeminiModelOption { *; }
+-keep class com.savyor.app.data.remote.GeminiUsageMetadata { *; }
+-keep class com.savyor.app.data.remote.InteractionUsage { *; }
+-keep class com.savyor.app.data.remote.InteractionError { *; }
+-keep class com.savyor.app.data.remote.InteractionAnnotation { *; }
+-keep class com.savyor.app.data.remote.InteractionContentBlock { *; }
+-keep class com.savyor.app.data.remote.InteractionStep { *; }
+-keep class com.savyor.app.data.remote.InteractionResponse { *; }
+-keep class com.savyor.app.data.remote.UrlContextCheckItem { *; }
+-keep class com.savyor.app.data.remote.VerifiedCitationChip { *; }
+-keep class com.savyor.app.data.remote.GitHubRepoItem { *; }
+-keep class com.savyor.app.data.remote.GitHubSearchResponse { *; }
+-keep class com.savyor.app.data.remote.YouTubeOEmbedResponse { *; }
+-keep class com.savyor.app.data.remote.InNoteChatMessage { *; }
 -keep @androidx.annotation.Keep class * { *; }
 -keepclassmembers @androidx.annotation.Keep class * { *; }
 

@@ -14,6 +14,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -27,30 +28,51 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.PlatformTextStyle
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -62,13 +84,19 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.savyor.app.data.local.entity.ReelEntity
 import com.savyor.app.data.remote.KeyMomentWithImage
+import com.savyor.app.data.remote.PlatformUrlParser
+import com.savyor.app.data.remote.SourcePlatform
 import com.savyor.app.domain.model.ExtractedResource
 import com.savyor.app.domain.model.StructuredContent
 import com.savyor.app.ui.components.StatusBadge
 import com.savyor.app.ui.components.springPressClickable
 import com.savyor.app.ui.theme.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private data class LightboxFrame(
     val imagePath: String,
@@ -80,11 +108,13 @@ private data class LightboxFrame(
 @Composable
 fun ReelDetailScreen(
     viewModel: ReelDetailViewModel,
-    onNavigateBack: () -> Unit
+    onNavigateBack: () -> Unit,
+    injectedChatViewModel: InNoteChatViewModel? = null
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    val coroutineScope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val reel by viewModel.reel.collectAsState()
     val categories by viewModel.categories.collectAsState()
     val showUseWhenCues by viewModel.showUseWhenCues.collectAsState()
@@ -97,6 +127,8 @@ fun ReelDetailScreen(
     var showStatusMenu by remember { mutableStateOf(false) }
     var showDeleteDialog by remember { mutableStateOf(false) }
     var showMoreMenu by remember { mutableStateOf(false) }
+    var showDetailsSheet by remember { mutableStateOf(false) }
+    var showAssistantSheet by remember { mutableStateOf(false) }
     var viewingFrameIndex by remember { mutableStateOf<Int?>(null) }
     var isEditingMyNote by remember { mutableStateOf(false) }
 
@@ -116,17 +148,20 @@ fun ReelDetailScreen(
     val currentReel = reel!!
     var myNoteDraft by remember(currentReel.userNote) { mutableStateOf(currentReel.userNote) }
     val gson = remember { Gson() }
+    val app = context.applicationContext as android.app.Application
+    val chatViewModel = injectedChatViewModel ?: remember(currentReel.shortcode) {
+        InNoteChatViewModel(app, currentReel.shortcode)
+    }
 
-    // Auto-transition UNREAD -> REVIEWED after viewing a completed reel for 2.5 seconds
-    var hasAutoReviewedThisVisit by remember(currentReel.shortcode) { mutableStateOf(false) }
-    LaunchedEffect(currentReel.shortcode, currentReel.status, currentReel.processingState) {
-        if (!hasAutoReviewedThisVisit &&
+    // Auto-transition UNREAD -> REVIEWED at most once per screen entry (never overwrites manual Unread/Tried/Archived)
+    var hasAutoMarkedReviewed by rememberSaveable(currentReel.shortcode) { mutableStateOf(false) }
+    LaunchedEffect(currentReel.shortcode, currentReel.processingState) {
+        if (!hasAutoMarkedReviewed &&
             currentReel.processingState == "COMPLETED" &&
             currentReel.status.equals("UNREAD", ignoreCase = true)
         ) {
-            kotlinx.coroutines.delay(2500L)
-            hasAutoReviewedThisVisit = true
-            viewModel.updateStatus("REVIEWED")
+            hasAutoMarkedReviewed = true
+            viewModel.autoMarkReviewedIfNeeded(currentReel)
         }
     }
 
@@ -164,23 +199,25 @@ fun ReelDetailScreen(
         } catch (_: Exception) { emptyList() }
     }
 
+    val sourcePlatform = remember(currentReel.sourcePlatform, currentReel.cleanUrl) {
+        val fromDb = SourcePlatform.fromDb(currentReel.sourcePlatform)
+        if (fromDb != SourcePlatform.INSTAGRAM) fromDb
+        else PlatformUrlParser.parseSync(currentReel.cleanUrl)?.platform ?: SourcePlatform.INSTAGRAM
+    }
+
     val allFrames: List<LightboxFrame> = remember(currentReel.thumbnailPath, keyMoments) {
+        val coverPath = currentReel.thumbnailPath?.trim().orEmpty()
         buildList {
-            if (!currentReel.thumbnailPath.isNullOrBlank() && File(currentReel.thumbnailPath).exists()) {
-                add(
-                    LightboxFrame(
-                        imagePath = currentReel.thumbnailPath,
-                        badgeText = "Cover",
-                        caption = "Cover snapshot"
-                    )
-                )
-            }
             keyMoments.forEach { moment ->
-                if (File(moment.webpPath).exists()) {
+                val momentPath = moment.webpPath.trim()
+                val isCoverFile = (coverPath.isNotEmpty() && momentPath == coverPath) ||
+                    momentPath.endsWith("/thumb.webp", ignoreCase = true) ||
+                    momentPath.endsWith("\\thumb.webp", ignoreCase = true)
+                if (momentPath.isNotEmpty() && !isCoverFile && File(momentPath).exists()) {
                     val cleanLabel = moment.label.replace(Regex("^\\[\\d+:\\d{2}\\]\\s*"), "").trim()
                     add(
                         LightboxFrame(
-                            imagePath = moment.webpPath,
+                            imagePath = momentPath,
                             badgeText = formatTimestamp(moment.timestampSec),
                             caption = cleanLabel
                         )
@@ -197,7 +234,6 @@ fun ReelDetailScreen(
         }
     }
 
-    val tabPagerState = rememberPagerState(initialPage = 0, pageCount = { 3 })
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Box(
@@ -219,7 +255,7 @@ fun ReelDetailScreen(
                             .fillMaxWidth()
                             .statusBarsPadding()
                             .height(54.dp)
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -229,9 +265,10 @@ fun ReelDetailScreen(
                         ) {
                             IconButton(onClick = onNavigateBack) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                                     contentDescription = "Back",
-                                    tint = colors.inkPrimary
+                                    tint = colors.inkPrimary,
+                                    modifier = Modifier.size(22.dp)
                                 )
                             }
                             AnimatedVisibility(
@@ -257,7 +294,7 @@ fun ReelDetailScreen(
                             }
                         }
 
-                        // Right Cluster: Star, Copy, Icon-only Instagram, More
+                        // Right Cluster: Star, Copy, Icon-only Instagram, More (optically matched sizes)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
                                 onClick = {
@@ -269,7 +306,7 @@ fun ReelDetailScreen(
                                     imageVector = if (currentReel.isStarred) Icons.Filled.Star else Icons.Outlined.StarOutline,
                                     contentDescription = if (currentReel.isStarred) "Unstar Reel" else "Star Reel",
                                     tint = if (currentReel.isStarred) colors.starAccent else colors.inkPrimary,
-                                    modifier = Modifier.size(21.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                             IconButton(
@@ -285,21 +322,34 @@ fun ReelDetailScreen(
                                     modifier = Modifier.size(19.dp)
                                 )
                             }
+                            val openPlatformDesc = when {
+                                sourcePlatform.isYouTube() -> "Open in YouTube"
+                                sourcePlatform == SourcePlatform.TIKTOK -> "Open in TikTok"
+                                else -> "Open in Instagram"
+                            }
                             IconButton(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    openInInstagram(context, currentReel.cleanUrl.ifBlank { currentReel.originalUrl })
-                                }
+                                    openInSourceApp(
+                                        context = context,
+                                        platform = sourcePlatform,
+                                        url = currentReel.cleanUrl.ifBlank { currentReel.originalUrl }
+                                    )
+                                },
+                                modifier = Modifier
+                                    .testTag("platform_open_button")
+                                    .semantics { contentDescription = openPlatformDesc }
                             ) {
-                                InstagramGlyphIcon(
+                                PlatformGlyphIcon(
+                                    platform = sourcePlatform,
                                     tint = colors.inkPrimary,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                             Box {
                                 IconButton(onClick = { showMoreMenu = true }) {
                                     Icon(
-                                        imageVector = Icons.Default.MoreVert,
+                                        imageVector = Icons.Outlined.MoreVert,
                                         contentDescription = "More Options",
                                         tint = colors.inkPrimary,
                                         modifier = Modifier.size(20.dp)
@@ -310,8 +360,16 @@ fun ReelDetailScreen(
                                     onDismissRequest = { showMoreMenu = false }
                                 ) {
                                     DropdownMenuItem(
+                                        text = { Text("Reel details", fontFamily = SavyorSansFamily) },
+                                        leadingIcon = { Icon(Icons.Outlined.Info, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                                        onClick = {
+                                            showMoreMenu = false
+                                            showDetailsSheet = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Share note", fontFamily = SavyorSansFamily) },
-                                        leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
+                                        leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                         onClick = {
                                             showMoreMenu = false
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -320,7 +378,7 @@ fun ReelDetailScreen(
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Re-analyze reel", fontFamily = SavyorSansFamily) },
-                                        leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null) },
+                                        leadingIcon = { Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                         onClick = {
                                             showMoreMenu = false
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -332,7 +390,7 @@ fun ReelDetailScreen(
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Change category", fontFamily = SavyorSansFamily) },
-                                        leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null) },
+                                        leadingIcon = { Icon(Icons.Outlined.Folder, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                         onClick = {
                                             showMoreMenu = false
                                             showCategoryMenu = true
@@ -340,7 +398,7 @@ fun ReelDetailScreen(
                                     )
                                     DropdownMenuItem(
                                         text = { Text("Change status", fontFamily = SavyorSansFamily) },
-                                        leadingIcon = { Icon(Icons.Outlined.CheckCircle, contentDescription = null) },
+                                        leadingIcon = { Icon(Icons.Outlined.CheckCircle, contentDescription = null, modifier = Modifier.size(20.dp)) },
                                         onClick = {
                                             showMoreMenu = false
                                             showStatusMenu = true
@@ -349,7 +407,7 @@ fun ReelDetailScreen(
                                     HorizontalDivider(color = colors.hairlineSubtle, thickness = 0.5.dp)
                                     DropdownMenuItem(
                                         text = { Text("Delete reel", fontFamily = SavyorSansFamily, color = colors.errorFg) },
-                                        leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = colors.errorFg) },
+                                        leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null, tint = colors.errorFg, modifier = Modifier.size(20.dp)) },
                                         onClick = {
                                             showMoreMenu = false
                                             showDeleteDialog = true
@@ -368,35 +426,83 @@ fun ReelDetailScreen(
                     top = innerPadding.calculateTopPadding() + 8.dp,
                     bottom = navBarBottom + 96.dp
                 ),
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .imePadding()
             ) {
-                // Editorial Headline & Metadata
+                // Editorial Headline & One Concise Meta Line
                 item {
-                    Column(modifier = Modifier.padding(horizontal = 20.dp)) {
+                    Column(modifier = Modifier.padding(horizontal = SavyorPageMargin)) {
+                        val displayTitle = currentReel.title
+                            .takeIf {
+                                it.isNotBlank() &&
+                                    !it.startsWith("Processing reel @", ignoreCase = true) &&
+                                    !it.contains("@${currentReel.shortcode}", ignoreCase = true)
+                            }
+                            ?: "Saved Reel"
+                        Text(
+                            text = displayTitle,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = colors.inkPrimary
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        val cleanUsername = currentReel.creatorUsername.trim().removePrefix("@")
+                        val handleText = when {
+                            cleanUsername.isNotBlank() -> "@$cleanUsername"
+                            currentReel.creator.isNotBlank() -> "@${currentReel.creator.trim().removePrefix("@")}"
+                            else -> ""
+                        }
+                        val savedDateText = remember(currentReel.createdAt) {
+                            SimpleDateFormat("MMM d", Locale.getDefault()).format(Date(currentReel.createdAt))
+                        }
+                        val statusUpper = currentReel.status.trim().uppercase()
+
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            if (handleText.isNotBlank()) {
+                                Text(
+                                    text = handleText,
+                                    fontFamily = SavyorSansFamily,
+                                    fontSize = 12.5.sp,
+                                    color = colors.inkSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Text(
+                                    text = " · ",
+                                    fontFamily = SavyorSansFamily,
+                                    fontSize = 12.5.sp,
+                                    color = colors.inkMuted
+                                )
+                            }
+
                             Box {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(6.dp))
                                         .clickable { showCategoryMenu = true }
-                                        .padding(vertical = 2.dp, horizontal = 2.dp)
+                                        .padding(vertical = 2.dp)
                                 ) {
                                     Text(
                                         text = currentReel.category,
                                         fontFamily = SavyorSansFamily,
                                         fontSize = 12.5.sp,
                                         fontWeight = FontWeight.Medium,
-                                        color = colors.inkSecondary
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Icon(
-                                        Icons.Default.KeyboardArrowDown,
+                                        Icons.Outlined.KeyboardArrowDown,
                                         contentDescription = "Change Category",
                                         tint = colors.inkMuted,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(14.dp)
                                     )
                                 }
 
@@ -418,33 +524,50 @@ fun ReelDetailScreen(
                             }
 
                             Text(
-                                text = " · ",
+                                text = " · $savedDateText",
                                 fontFamily = SavyorSansFamily,
                                 fontSize = 12.5.sp,
-                                color = colors.inkMuted
+                                color = colors.inkMuted,
+                                maxLines = 1
                             )
 
+                            Spacer(modifier = Modifier.width(8.dp))
+
+                            val density = LocalDensity.current
+                            var statusTriggerWidthPx by remember { mutableIntStateOf(0) }
+                            val statusMenuWidthDp = with(density) { statusTriggerWidthPx.toDp() }.coerceAtLeast(86.dp)
+
                             Box {
-                                Box(
+                                StatusBadge(
+                                    status = statusUpper,
+                                    showDropdownArrow = true,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { showStatusMenu = true }
-                                ) {
-                                    StatusBadge(status = currentReel.status)
-                                }
+                                        .onGloballyPositioned { coords ->
+                                            statusTriggerWidthPx = coords.size.width
+                                        }
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showStatusMenu = true
+                                        }
+                                )
 
                                 DropdownMenu(
                                     expanded = showStatusMenu,
-                                    onDismissRequest = { showStatusMenu = false }
+                                    onDismissRequest = { showStatusMenu = false },
+                                    modifier = Modifier.width(statusMenuWidthDp)
                                 ) {
                                     listOf("UNREAD", "REVIEWED", "TRIED", "ARCHIVED").forEach { st ->
                                         DropdownMenuItem(
                                             text = {
                                                 Text(
-                                                    st.lowercase().replaceFirstChar { it.uppercase() },
-                                                    fontFamily = SavyorSansFamily
+                                                    text = st.lowercase().replaceFirstChar { it.uppercase() },
+                                                    fontFamily = SavyorSansFamily,
+                                                    fontSize = 12.sp,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 viewModel.updateStatus(st)
@@ -454,70 +577,79 @@ fun ReelDetailScreen(
                                     }
                                 }
                             }
-
-                            if (currentReel.sourceLanguage.isNotBlank() && !currentReel.sourceLanguage.equals("English", ignoreCase = true)) {
-                                Text(
-                                    text = " · ${currentReel.sourceLanguage} → English",
-                                    fontFamily = SavyorSansFamily,
-                                    fontSize = 12.sp,
-                                    color = colors.inkMuted,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
-
-                        val displayTitle = currentReel.title
-                            .takeIf {
-                                it.isNotBlank() &&
-                                    !it.startsWith("Processing reel @", ignoreCase = true) &&
-                                    !it.contains("@${currentReel.shortcode}", ignoreCase = true)
-                            }
-                            ?: "Saved Reel"
-                        Text(
-                            text = displayTitle,
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = colors.inkPrimary
-                        )
-
-                        val hasCreator = currentReel.creator.isNotBlank()
-                        val cleanUsername = currentReel.creatorUsername.trim().removePrefix("@")
-                        if (hasCreator || cleanUsername.isNotBlank()) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            val creatorLine = when {
-                                hasCreator && cleanUsername.isNotBlank() && !cleanUsername.equals(currentReel.creator.trim(), ignoreCase = true) ->
-                                    "${currentReel.creator} · @$cleanUsername"
-                                cleanUsername.isNotBlank() -> "@$cleanUsername"
-                                else -> "@${currentReel.creator.removePrefix("@")}"
-                            }
-                            Text(
-                                text = creatorLine,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkMuted
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(20.dp))
+                        Spacer(modifier = Modifier.height(22.dp))
                     }
                 }
 
-                // Visual Moments Carousel
+                // 1. Summary
+                item {
+                    Column(modifier = Modifier.padding(horizontal = SavyorPageMargin)) {
+                        Text(
+                            text = "Summary",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = currentReel.summary.ifBlank { "No summary available." },
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = colors.inkPrimary
+                        )
+                        Spacer(modifier = Modifier.height(22.dp))
+                    }
+                }
+
+                // 2. Key Takeaways
+                if (keyTakeaways.isNotEmpty()) {
+                    item {
+                        Column(modifier = Modifier.padding(horizontal = SavyorPageMargin)) {
+                            Text(
+                                text = "Key takeaways",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            keyTakeaways.forEach { takeaway ->
+                                Row(
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 9.dp, end = 10.dp)
+                                            .size(4.5.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.inkMuted)
+                                    )
+                                    Text(
+                                        text = takeaway,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        color = colors.inkPrimary
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(22.dp))
+                        }
+                    }
+                }
+
+                // 3. Visual Moments Strip (for IG/TikTok with extracted frames) OR YouTube Key Moment Timestamp Chips
                 if (allFrames.isNotEmpty()) {
                     item {
-                        Column(modifier = Modifier.padding(bottom = 20.dp)) {
+                        Column(modifier = Modifier.padding(bottom = 22.dp)) {
                             Text(
                                 text = "Visual moments (${allFrames.size})",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.inkMuted,
-                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = SavyorPageMargin, vertical = 6.dp)
                             )
 
                             LazyRow(
                                 modifier = Modifier.fillMaxWidth(),
-                                contentPadding = PaddingValues(horizontal = 20.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                contentPadding = PaddingValues(horizontal = SavyorPageMargin),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 itemsIndexed(allFrames) { index, frame ->
                                     MomentPortraitCard(
@@ -528,88 +660,129 @@ fun ReelDetailScreen(
                             }
                         }
                     }
+                } else if (sourcePlatform.isYouTube() && keyMoments.isNotEmpty()) {
+                    item {
+                        val youtubeId = remember(currentReel.cleanUrl, currentReel.shortcode) {
+                            PlatformUrlParser.extractYouTubeIdFromUrl(currentReel.cleanUrl)
+                                ?: currentReel.shortcode.removePrefix("yt_")
+                        }
+                        YouTubeTimestampMomentsRow(
+                            keyMoments = keyMoments,
+                            onJumpToTimestamp = { tsSec ->
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                openYouTubeAtTimestamp(context, youtubeId, tsSec)
+                            }
+                        )
+                    }
                 }
 
-                // Segmented Matte Tab Rail
-                item {
-                    val tabTitles = listOf("Notes", "Transcript", "Links (${extractedResources.size})")
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = colors.surfaceRecessed,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 20.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            tabTitles.forEachIndexed { index, title ->
-                                val selected = tabPagerState.currentPage == index
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .background(if (selected) colors.surfaceElevated else Color.Transparent)
-                                        .clickable {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            coroutineScope.launch {
-                                                tabPagerState.animateScrollToPage(index)
-                                            }
-                                        }
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = title,
-                                        fontFamily = SavyorSansFamily,
-                                        fontSize = 13.sp,
-                                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
-                                        color = if (selected) colors.inkPrimary else colors.inkMuted,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                // 4. Links (moved ABOVE notes, good to know, and visual memory cue)
+                if (extractedResources.isNotEmpty()) {
+                    item {
+                        Column(modifier = Modifier.padding(bottom = 22.dp)) {
+                            Text(
+                                text = "Links (${extractedResources.size})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                                modifier = Modifier.padding(horizontal = SavyorPageMargin)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LinksTabContent(
+                                extractedResources = extractedResources,
+                                onSummarizeLink = { resource ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showAssistantSheet = true
+                                    chatViewModel.requestSummarizeSingleLink(
+                                        reel = currentReel,
+                                        resources = extractedResources,
+                                        structured = structuredContent,
+                                        url = resource.url,
+                                        name = resource.name
                                     )
                                 }
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(18.dp))
-                }
-
-                // Swipeable HorizontalPager for Tab Bodies
-                item {
-                    HorizontalPager(
-                        state = tabPagerState,
-                        verticalAlignment = Alignment.Top,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .wrapContentHeight()
-                    ) { page ->
-                        when (page) {
-                            0 -> NotesTabContent(
-                                reel = currentReel,
-                                keyTakeaways = keyTakeaways,
-                                structuredContent = structuredContent,
-                                caveats = caveats,
-                                showUseWhenCues = showUseWhenCues,
-                                isEditingMyNote = isEditingMyNote,
-                                myNoteDraft = myNoteDraft,
-                                onStartEditingMyNote = {
-                                    myNoteDraft = currentReel.userNote
-                                    isEditingMyNote = true
-                                },
-                                onDraftChange = { myNoteDraft = it }
                             )
-                            1 -> TranscriptTabContent(reel = currentReel)
-                            2 -> LinksTabContent(extractedResources = extractedResources)
                         }
                     }
                 }
 
+                // 5. Note Template, Identified Products, Good to know, optional Usage reminders & My note
                 item {
-                    Spacer(modifier = Modifier.height(40.dp))
+                    NotesBodyContent(
+                        reel = currentReel,
+                        structuredContent = structuredContent,
+                        caveats = caveats,
+                        showUseWhenCues = showUseWhenCues,
+                        isEditingMyNote = isEditingMyNote,
+                        myNoteDraft = myNoteDraft,
+                        onStartEditingMyNote = {
+                            myNoteDraft = currentReel.userNote
+                            isEditingMyNote = true
+                        },
+                        onDraftChange = { myNoteDraft = it }
+                    )
+                    Spacer(modifier = Modifier.height(24.dp))
+                }
+
+                // 6. Smart Compact Transcript (never a giant Word doc)
+                if (currentReel.transcript.isNotBlank() || !currentReel.originalTranscript.isNullOrBlank()) {
+                    item {
+                        SmartTranscriptSection(reel = currentReel)
+                        Spacer(modifier = Modifier.height(24.dp))
+                    }
+                }
+
+                // 7. Visual Memory Cue at the very bottom of notes
+                if (currentReel.visualMemory.isNotBlank()) {
+                    item {
+                        VisualMemoryCueSection(visualMemory = currentReel.visualMemory)
+                        Spacer(modifier = Modifier.height(36.dp))
+                    }
+                } else {
+                    item {
+                        Spacer(modifier = Modifier.height(12.dp))
+                    }
+                }
+            }
+        }
+
+        // Quiet Matte "Ask" pill button (scoped strictly to the open note)
+        AnimatedVisibility(
+            visible = !isEditingMyNote && currentReel.processingState == "COMPLETED",
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f),
+            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = SavyorPageMargin, bottom = 18.dp)
+        ) {
+            Surface(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    showAssistantSheet = true
+                },
+                shape = RoundedCornerShape(22.dp),
+                color = colors.ctaBg,
+                shadowElevation = 4.dp,
+                modifier = Modifier.testTag("ask_assistant_button")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.AutoAwesome,
+                        contentDescription = null,
+                        tint = colors.ctaFg,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Ask",
+                        fontFamily = SavyorSansFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 13.5.sp,
+                        color = colors.ctaFg
+                    )
                 }
             }
         }
@@ -652,6 +825,8 @@ fun ReelDetailScreen(
                             onClick = {
                                 myNoteDraft = currentReel.userNote
                                 isEditingMyNote = false
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
                             }
                         ) {
                             Text(
@@ -666,6 +841,8 @@ fun ReelDetailScreen(
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 viewModel.updateUserNote(myNoteDraft.trim())
                                 isEditingMyNote = false
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
                             },
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.ctaBg,
@@ -680,6 +857,16 @@ fun ReelDetailScreen(
                 }
             }
         }
+    }
+
+    if (showAssistantSheet) {
+        InNoteAssistantSheet(
+            reel = currentReel,
+            extractedResources = extractedResources,
+            structuredContent = structuredContent,
+            chatViewModel = chatViewModel,
+            onDismiss = { showAssistantSheet = false }
+        )
     }
 
     viewingFrameIndex?.let { initialIndex ->
@@ -723,6 +910,86 @@ fun ReelDetailScreen(
             }
         )
     }
+
+    if (showDetailsSheet) {
+        val fullSavedDate = remember(currentReel.createdAt) {
+            SimpleDateFormat("MMM d, yyyy · h:mm a", Locale.getDefault()).format(Date(currentReel.createdAt))
+        }
+        val languageValue = if (currentReel.sourceLanguage.isNotBlank() &&
+            !currentReel.sourceLanguage.equals("English", ignoreCase = true)
+        ) {
+            "${currentReel.sourceLanguage} → English"
+        } else {
+            currentReel.sourceLanguage.ifBlank { "English" }
+        }
+        ModalBottomSheet(
+            onDismissRequest = { showDetailsSheet = false },
+            shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
+            containerColor = colors.surfaceElevated,
+            scrimColor = Color.Black.copy(alpha = 0.45f),
+            dragHandle = {
+                Box(
+                    modifier = Modifier
+                        .padding(vertical = 12.dp)
+                        .width(36.dp)
+                        .height(4.dp)
+                        .clip(CircleShape)
+                        .background(colors.inkMuted.copy(alpha = 0.35f))
+                )
+            }
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = SavyorPageMargin)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Reel details",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = colors.inkPrimary
+                )
+                HorizontalDivider(color = colors.hairlineSubtle, thickness = 0.5.dp)
+                DetailInfoRow("Language", languageValue)
+                DetailInfoRow("Topic", currentReel.category)
+                DetailInfoRow("Saved", fullSavedDate)
+                if (currentReel.creatorUsername.isNotBlank() || currentReel.creator.isNotBlank()) {
+                    val creatorVal = if (currentReel.creatorUsername.isNotBlank()) {
+                        "@${currentReel.creatorUsername.removePrefix("@")}"
+                    } else {
+                        "@${currentReel.creator.removePrefix("@")}"
+                    }
+                    DetailInfoRow("Creator", creatorVal)
+                }
+                DetailInfoRow("Shortcode", currentReel.shortcode)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DetailInfoRow(label: String, value: String) {
+    val colors = LocalSavyorColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = colors.inkMuted
+        )
+        Text(
+            text = value,
+            fontFamily = SavyorSansFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 13.5.sp,
+            color = colors.inkPrimary
+        )
+    }
 }
 
 @Composable
@@ -733,14 +1000,14 @@ private fun MomentPortraitCard(
     val colors = LocalSavyorColors.current
     Column(
         modifier = Modifier
-            .width(134.dp)
+            .width(105.dp)
             .springPressClickable(onClick = onClick)
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(0.75f)
-                .clip(RoundedCornerShape(12.dp))
+                .height(140.dp)
+                .clip(RoundedCornerShape(10.dp))
                 .background(colors.surfaceCard)
         ) {
             val context = LocalContext.current
@@ -754,33 +1021,18 @@ private fun MomentPortraitCard(
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.Crop
             )
-
-            Surface(
-                color = colors.surfaceElevated.copy(alpha = 0.88f),
-                shape = RoundedCornerShape(6.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(8.dp)
-            ) {
-                Text(
-                    text = frame.badgeText,
-                    fontFamily = SavyorSansFamily,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.inkPrimary,
-                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.5.dp)
-                )
-            }
         }
 
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(5.dp))
 
         Text(
-            text = frame.caption,
-            style = MaterialTheme.typography.bodySmall,
-            maxLines = 2,
+            text = frame.badgeText,
+            fontFamily = SavyorSansFamily,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            color = colors.inkSecondary
+            color = colors.inkMuted
         )
     }
 }
@@ -921,10 +1173,10 @@ private fun FullscreenLightboxDialog(
                         .background(Color(0x40FFFFFF))
                 ) {
                     Icon(
-                        imageVector = Icons.Default.Close,
+                        imageVector = Icons.Outlined.Close,
                         contentDescription = "Close Lightbox",
                         tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -966,9 +1218,8 @@ private fun FullscreenLightboxDialog(
 }
 
 @Composable
-private fun NotesTabContent(
+private fun NotesBodyContent(
     reel: ReelEntity,
-    keyTakeaways: List<String>,
     structuredContent: StructuredContent?,
     caveats: List<String>,
     showUseWhenCues: Boolean,
@@ -979,147 +1230,64 @@ private fun NotesTabContent(
 ) {
     val colors = LocalSavyorColors.current
 
-    Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-        // 1. Summary
-        Text(
-            text = "Summary",
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.inkMuted
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = reel.summary.ifBlank { "No summary available." },
-            style = MaterialTheme.typography.bodyLarge,
-            color = colors.inkPrimary
-        )
-
-        Spacer(modifier = Modifier.height(22.dp))
-
-        // 2. Key Takeaways
-        if (keyTakeaways.isNotEmpty()) {
-            Text(
-                text = "Key takeaways",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.inkMuted
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            keyTakeaways.forEach { takeaway ->
-                Row(
-                    modifier = Modifier.padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 9.dp, end = 10.dp)
-                            .size(4.5.dp)
-                            .clip(CircleShape)
-                            .background(colors.inkMuted)
-                    )
-                    Text(
-                        text = takeaway,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.inkPrimary
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(22.dp))
-        }
-
-        // 3. Structured Content
+    Column(modifier = Modifier.padding(horizontal = SavyorPageMargin)) {
+        // Structured Note Template
         structuredContent?.let { content ->
             StructuredContentView(content)
             Spacer(modifier = Modifier.height(22.dp))
         }
 
-        // 4. Caveats & Context
+        // Plain "Good to know" with thin neutral left rule (replaces tinted amber box)
         if (caveats.isNotEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.caveatBg,
-                modifier = Modifier.fillMaxWidth()
+            Text(
+                text = "Good to know",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.inkMuted
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Outlined.Info,
-                            contentDescription = null,
-                            tint = colors.caveatText,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Caveats & context",
-                            fontFamily = SavyorSansFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.caveatText
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(1.dp))
+                        .background(colors.inkMuted.copy(alpha = 0.45f))
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
                     caveats.forEach { caveat ->
-                        Row(
-                            modifier = Modifier.padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Text(
-                                text = "•",
-                                fontFamily = SavyorSansFamily,
-                                fontSize = 14.sp,
-                                color = colors.caveatText,
-                                modifier = Modifier.padding(end = 8.dp)
-                            )
-                            Text(
-                                text = caveat,
-                                fontFamily = SavyorSansFamily,
-                                fontSize = 14.sp,
-                                lineHeight = 21.sp,
-                                color = colors.caveatText
-                            )
-                        }
+                        Text(
+                            text = caveat,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkSecondary
+                        )
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(20.dp))
         }
 
-        // 5. Visual Memory Cue
-        if (reel.visualMemory.isNotBlank()) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = colors.surfaceCard,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Text(
-                        text = "Visual memory cue",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.inkMuted
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = reel.visualMemory,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(18.dp))
-        }
-
-        // 6. Optional "Use when" cue (hidden by default unless enabled in Settings)
+        // Optional quick context cue (hidden by default unless enabled in Settings)
         if (showUseWhenCues && reel.useWhen.isNotBlank()) {
             val cleanUseWhen = reel.useWhen.replace(
                 Regex("^(Use when:|Use when|Refer to this note when:?|Refer to this note when)\\s*", RegexOption.IGNORE_CASE),
                 ""
             ).trim()
             Surface(
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(SavyorCardRadius),
                 color = colors.surfaceCard,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Text(
-                        text = "Use when",
+                        text = "When to use",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted
                     )
@@ -1134,7 +1302,7 @@ private fun NotesTabContent(
             Spacer(modifier = Modifier.height(14.dp))
         }
 
-        // 7. Personal "My note" at the bottom of Notes tab
+        // Personal "My note" hairline text field at the bottom of Notes content
         MyNoteCard(
             userNote = reel.userNote,
             isEditing = isEditingMyNote,
@@ -1146,100 +1314,272 @@ private fun NotesTabContent(
 }
 
 @Composable
-private fun TranscriptTabContent(reel: ReelEntity) {
+private fun VisualMemoryCueSection(visualMemory: String) {
+    val colors = LocalSavyorColors.current
+    Surface(
+        shape = RoundedCornerShape(SavyorCardRadius),
+        color = colors.surfaceCard,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = SavyorPageMargin)
+    ) {
+        Column(modifier = Modifier.padding(14.dp)) {
+            Text(
+                text = "Visual memory cue",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.inkMuted
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = visualMemory,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun SmartTranscriptSection(reel: ReelEntity) {
     var showOriginal by remember { mutableStateOf(false) }
+    var isExpanded by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
     val colors = LocalSavyorColors.current
 
-    Column(modifier = Modifier.padding(horizontal = 20.dp)) {
-        if (!reel.originalTranscript.isNullOrBlank()) {
+    val activeTranscript = remember(showOriginal, reel.transcript, reel.originalTranscript) {
+        if (showOriginal && !reel.originalTranscript.isNullOrBlank()) {
+            reel.originalTranscript
+        } else {
+            reel.transcript
+        }.trim()
+    }
+
+    val lines = remember(activeTranscript) {
+        activeTranscript.lines().map { it.trim() }.filter { it.isNotBlank() }
+    }
+    val isLong = lines.size > 4 || activeTranscript.length > 240
+
+    Column(modifier = Modifier.padding(horizontal = SavyorPageMargin)) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 14.dp),
-                horizontalArrangement = Arrangement.Center
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(18.dp),
-                    color = colors.surfaceRecessed
-                ) {
-                    Row(modifier = Modifier.padding(3.dp)) {
-                        Surface(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showOriginal = false
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (!showOriginal) colors.ctaBg else Color.Transparent
-                        ) {
-                            Text(
-                                text = "English",
-                                fontFamily = SavyorSansFamily,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (!showOriginal) colors.ctaFg else colors.inkSecondary,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                            )
+                Text(
+                    text = "Transcript",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted
+                )
+                if (lines.isNotEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = colors.surfaceRecessed
+                    ) {
+                        Text(
+                            text = "${lines.size} ${if (lines.size == 1) "line" else "lines"}",
+                            fontFamily = SavyorSansFamily,
+                            fontSize = 10.5.sp,
+                            color = colors.inkMuted,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!reel.originalTranscript.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.surfaceRecessed
+                    ) {
+                        Row(modifier = Modifier.padding(2.dp)) {
+                            Surface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showOriginal = false
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (!showOriginal) colors.ctaBg else Color.Transparent
+                            ) {
+                                Text(
+                                    text = "EN",
+                                    fontFamily = SavyorSansFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (!showOriginal) colors.ctaFg else colors.inkSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showOriginal = true
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (showOriginal) colors.ctaBg else Color.Transparent
+                            ) {
+                                Text(
+                                    text = reel.sourceLanguage.take(10),
+                                    fontFamily = SavyorSansFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (showOriginal) colors.ctaFg else colors.inkSecondary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
-                        Surface(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showOriginal = true
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (showOriginal) colors.ctaBg else Color.Transparent
-                        ) {
-                            Text(
-                                text = "Original (${reel.sourceLanguage})",
-                                fontFamily = SavyorSansFamily,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = if (showOriginal) colors.ctaFg else colors.inkSecondary,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
-                            )
-                        }
+                    }
+                }
+
+                if (activeTranscript.isNotBlank()) {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Transcript", activeTranscript))
+                            Toast.makeText(context, "Transcript copied", Toast.LENGTH_SHORT).show()
+                        },
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ContentCopy,
+                            contentDescription = "Copy transcript",
+                            tint = colors.inkMuted,
+                            modifier = Modifier.size(15.dp)
+                        )
                     }
                 }
             }
         }
 
-        AnimatedContent(
-            targetState = showOriginal,
-            transitionSpec = {
-                fadeIn(tween(180)) togetherWith fadeOut(tween(150))
-            },
-            label = "transcript_language_transition"
-        ) { original ->
-            val activeTranscript = if (original && !reel.originalTranscript.isNullOrBlank()) {
-                reel.originalTranscript
-            } else {
-                reel.transcript
-            }
+        Spacer(modifier = Modifier.height(10.dp))
 
-            Surface(
-                color = colors.surfaceCard,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text(
-                    text = activeTranscript.ifBlank { "No transcript available." },
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = colors.inkPrimary,
-                    modifier = Modifier.padding(18.dp)
-                )
+        Surface(
+            color = colors.surfaceCard,
+            shape = RoundedCornerShape(SavyorCardRadius),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(14.dp)) {
+                val visibleLines = if (isExpanded || !isLong) lines else lines.take(3)
+                val scrollModifier = if (isExpanded && isLong) {
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState())
+                } else {
+                    Modifier.fillMaxWidth()
+                }
+
+                Column(
+                    modifier = scrollModifier,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (visibleLines.isEmpty()) {
+                        Text(
+                            text = "No transcript available.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted
+                        )
+                    } else {
+                        visibleLines.forEach { line ->
+                            val tsMatch = remember(line) {
+                                Regex("""^\[(\d+:\d{2})\]\s*(.*)$""").find(line)
+                            }
+                            if (tsMatch != null) {
+                                val ts = tsMatch.groupValues[1]
+                                val spoken = tsMatch.groupValues[2]
+                                Row(
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(5.dp),
+                                        color = colors.surfaceRecessed,
+                                        modifier = Modifier.padding(top = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = ts,
+                                            fontFamily = FontFamily.Monospace,
+                                            fontSize = 10.5.sp,
+                                            color = colors.inkMuted,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = spoken,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = colors.inkPrimary,
+                                        maxLines = if (!isExpanded && isLong) 2 else Int.MAX_VALUE,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            } else {
+                                Text(
+                                    text = line,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkPrimary,
+                                    maxLines = if (!isExpanded && isLong) 3 else Int.MAX_VALUE,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (isLong) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider(color = colors.hairlineSubtle, thickness = 0.5.dp)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                isExpanded = !isExpanded
+                            }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (isExpanded) "Collapse transcript" else "Show full transcript (${lines.size} lines)",
+                            fontFamily = SavyorSansFamily,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.inkSecondary
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = if (isExpanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun LinksTabContent(extractedResources: List<ExtractedResource>) {
+private fun LinksTabContent(
+    extractedResources: List<ExtractedResource>,
+    onSummarizeLink: (ExtractedResource) -> Unit = {}
+) {
     val context = LocalContext.current
     val colors = LocalSavyorColors.current
     val haptic = LocalHapticFeedback.current
 
     Column(
-        modifier = Modifier.padding(horizontal = 20.dp),
+        modifier = Modifier.padding(horizontal = SavyorPageMargin),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         if (extractedResources.isEmpty()) {
@@ -1334,26 +1674,76 @@ private fun LinksTabContent(extractedResources: List<ExtractedResource>) {
 
                         Spacer(modifier = Modifier.width(8.dp))
 
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                clipboard.setPrimaryClip(ClipData.newPlainText("Link", targetUrl))
-                                Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
-                            },
-                            modifier = Modifier.size(34.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ContentCopy,
-                                contentDescription = "Copy Link",
-                                tint = colors.inkSecondary,
-                                modifier = Modifier.size(16.dp)
-                            )
+                            if (resource.url.startsWith("http", ignoreCase = true)) {
+                                Surface(
+                                    onClick = { onSummarizeLink(resource) },
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.surfaceRecessed,
+                                    modifier = Modifier.testTag("summarize_link_button")
+                                ) {
+                                    Text(
+                                        text = "Summarize",
+                                        fontFamily = SavyorSansFamily,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.inkPrimary,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    clipboard.setPrimaryClip(ClipData.newPlainText("Link", targetUrl))
+                                    Toast.makeText(context, "Link copied", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ContentCopy,
+                                    contentDescription = "Copy Link",
+                                    tint = colors.inkSecondary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+}
+
+private val LEADING_LIST_NUMBER_REGEX = Regex("""^\s*(?:\(?\d+[\.\)\:\-]|•|-|\*)\s+""")
+
+internal fun stripLeadingListPrefix(raw: String): String {
+    var current = raw.trim()
+    while (true) {
+        val next = current.replaceFirst(LEADING_LIST_NUMBER_REGEX, "").trim()
+        if (next == current) break
+        current = next
+    }
+    return current
+}
+
+private fun humanNoteTypeTitle(raw: String): String {
+    return when (raw.trim().lowercase()) {
+        "recipe" -> "Recipe"
+        "tutorial" -> "Steps"
+        "code", "code_setup" -> "Commands & code"
+        "workout" -> "Workout plan"
+        "listicle", "recommendations" -> "Recommendations"
+        "product_review" -> "Review notes"
+        "concept_breakdown" -> "Key concepts"
+        "travel_guide" -> "Places & itinerary"
+        "action_items" -> "Action items"
+        "general", "" -> "Structured notes"
+        else -> raw.trim().replace('_', ' ').lowercase().replaceFirstChar { it.uppercase() }
     }
 }
 
@@ -1365,7 +1755,7 @@ fun StructuredContentView(content: StructuredContent) {
 
     Column {
         Text(
-            text = "Details · ${content.noteType.replace('_', ' ')}",
+            text = humanNoteTypeTitle(content.noteType),
             style = MaterialTheme.typography.labelSmall,
             color = colors.inkMuted
         )
@@ -1424,33 +1814,11 @@ fun StructuredContentView(content: StructuredContent) {
             Text("Steps", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = colors.inkPrimary)
             Spacer(modifier = Modifier.height(8.dp))
             content.steps.forEach { step ->
-                Row(
-                    modifier = Modifier.padding(vertical = 6.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 2.dp, end = 12.dp)
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(colors.surfaceCard),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${step.stepNumber}",
-                            fontFamily = SavyorSansFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.inkPrimary
-                        )
-                    }
-                    Text(
-                        text = step.instruction,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.inkPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                NumberedListItem(
+                    number = step.stepNumber,
+                    text = stripLeadingListPrefix(step.instruction),
+                    verticalPadding = 6.dp
+                )
             }
             Spacer(modifier = Modifier.height(18.dp))
         }
@@ -1459,33 +1827,11 @@ fun StructuredContentView(content: StructuredContent) {
             Text("Exercises", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = colors.inkPrimary)
             Spacer(modifier = Modifier.height(8.dp))
             content.exercises.forEachIndexed { idx, exercise ->
-                Row(
-                    modifier = Modifier.padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 2.dp, end = 12.dp)
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(colors.surfaceCard),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${idx + 1}",
-                            fontFamily = SavyorSansFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.inkPrimary
-                        )
-                    }
-                    Text(
-                        text = exercise,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.inkPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                NumberedListItem(
+                    number = idx + 1,
+                    text = stripLeadingListPrefix(exercise),
+                    verticalPadding = 5.dp
+                )
             }
             Spacer(modifier = Modifier.height(18.dp))
         }
@@ -1570,38 +1916,148 @@ fun StructuredContentView(content: StructuredContent) {
         }
 
         if (!content.items.isNullOrEmpty()) {
-            Text("Items", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = colors.inkPrimary)
-            Spacer(modifier = Modifier.height(8.dp))
             content.items.forEachIndexed { idx, item ->
-                Row(
-                    modifier = Modifier.padding(vertical = 5.dp),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(top = 2.dp, end = 12.dp)
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(colors.surfaceCard),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "${idx + 1}",
-                            fontFamily = SavyorSansFamily,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.inkPrimary
-                        )
+                NumberedListItem(
+                    number = idx + 1,
+                    text = stripLeadingListPrefix(item),
+                    verticalPadding = 5.dp
+                )
+            }
+        }
+
+        if (!content.identifiedProducts.isNullOrEmpty()) {
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Identified products",
+                fontFamily = SavyorSansFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp,
+                color = colors.inkPrimary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                content.identifiedProducts.forEach { prod ->
+                    val isForSure = prod.confidence.equals("FOR_SURE", ignoreCase = true)
+                    val badgeBg = if (isForSure) colors.triedBg else colors.reviewedBg
+                    val badgeFg = if (isForSure) colors.triedFg else colors.reviewedFg
+                    val badgeLabel = if (isForSure) "For sure" else "Maybe"
+                    val targetUrl = prod.searchUrl.ifBlank {
+                        "https://www.google.com/search?q=${Uri.encode(prod.name)}"
                     }
-                    Text(
-                        text = item,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.inkPrimary,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.surfaceCard,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                }
+                            }
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = prod.name,
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.sp,
+                                    color = colors.inkPrimary,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = badgeBg
+                                ) {
+                                    Text(
+                                        text = badgeLabel,
+                                        fontFamily = SavyorSansFamily,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = badgeFg,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            if (prod.reason.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = prod.reason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Suppress("DEPRECATION")
+@Composable
+private fun NumberedListItem(
+    number: Int,
+    text: String,
+    verticalPadding: androidx.compose.ui.unit.Dp = 5.dp
+) {
+    val colors = LocalSavyorColors.current
+    val firstLineHeightDp = with(LocalDensity.current) { 23.sp.toDp() }
+    val alignedBodyStyle = MaterialTheme.typography.bodyLarge.copy(
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.None
+        )
+    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = verticalPadding),
+        verticalAlignment = Alignment.Top
+    ) {
+        Box(
+            modifier = Modifier
+                .padding(end = 12.dp)
+                .height(firstLineHeightDp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(colors.surfaceCard)
+                    .testTag("numbered_badge_$number"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "$number",
+                    style = TextStyle(
+                        fontFamily = SavyorSansFamily,
+                        fontSize = 12.sp,
+                        lineHeight = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.inkPrimary,
+                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                        lineHeightStyle = LineHeightStyle(
+                            alignment = LineHeightStyle.Alignment.Center,
+                            trim = LineHeightStyle.Trim.Both
+                        )
+                    )
+                )
+            }
+        }
+        Text(
+            text = text,
+            style = alignedBodyStyle,
+            color = colors.inkPrimary,
+            modifier = Modifier.weight(1f)
+        )
     }
 }
 
@@ -1645,7 +2101,7 @@ fun buildFormattedNoteText(
             }
             structured.steps?.let { steps ->
                 appendLine("### Steps")
-                steps.forEach { appendLine("${it.stepNumber}. ${it.instruction}") }
+                steps.forEach { appendLine("${it.stepNumber}. ${stripLeadingListPrefix(it.instruction)}") }
             }
             structured.commands?.let { cmds ->
                 appendLine("### Commands")
@@ -1656,7 +2112,7 @@ fun buildFormattedNoteText(
                 snippets.forEach { appendLine(it) }
             }
             structured.items?.let { items ->
-                items.forEachIndexed { i, it -> appendLine("${i + 1}. $it") }
+                items.forEachIndexed { i, it -> appendLine("${i + 1}. ${stripLeadingListPrefix(it)}") }
             }
             appendLine()
         }
@@ -1704,6 +2160,7 @@ fun shareFormattedNote(
     context.startActivity(Intent.createChooser(sendIntent, "Share note via"))
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MyNoteCard(
     userNote: String,
@@ -1714,19 +2171,60 @@ fun MyNoteCard(
 ) {
     val colors = LocalSavyorColors.current
     val haptic = LocalHapticFeedback.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusRequester = remember { FocusRequester() }
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val shape = RoundedCornerShape(12.dp)
 
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceCard,
+    var textFieldValue by remember(isEditing) {
+        mutableStateOf(
+            TextFieldValue(
+                text = draftText,
+                selection = TextRange(draftText.length)
+            )
+        )
+    }
+
+    LaunchedEffect(draftText) {
+        if (textFieldValue.text != draftText) {
+            textFieldValue = TextFieldValue(
+                text = draftText,
+                selection = TextRange(draftText.length)
+            )
+        }
+    }
+
+    LaunchedEffect(isEditing) {
+        if (isEditing) {
+            delay(80L)
+            runCatching { bringIntoViewRequester.bringIntoView() }
+            runCatching { focusRequester.requestFocus() }
+            keyboardController?.show()
+        }
+    }
+
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .clickable(enabled = !isEditing) {
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .clip(shape)
+            .border(
+                width = 0.8.dp,
+                color = if (isEditing) colors.borderFocus else colors.hairlineSubtle,
+                shape = shape
+            )
+            .clickable {
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onStartEditing()
+                if (!isEditing) {
+                    onStartEditing()
+                } else {
+                    runCatching { focusRequester.requestFocus() }
+                    keyboardController?.show()
+                }
             }
+            .padding(14.dp)
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
+        Column {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1736,7 +2234,7 @@ fun MyNoteCard(
                     Icon(
                         imageVector = Icons.Outlined.EditNote,
                         contentDescription = null,
-                        tint = colors.inkPrimary,
+                        tint = colors.inkMuted,
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -1759,7 +2257,7 @@ fun MyNoteCard(
                             imageVector = Icons.Outlined.Edit,
                             contentDescription = "Edit note",
                             tint = colors.inkSecondary,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(15.dp)
                         )
                     }
                 }
@@ -1768,26 +2266,33 @@ fun MyNoteCard(
             Spacer(modifier = Modifier.height(8.dp))
 
             if (isEditing) {
-                OutlinedTextField(
-                    value = draftText,
-                    onValueChange = onDraftChange,
-                    placeholder = {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (textFieldValue.text.isEmpty()) {
                         Text(
                             text = "Add personal observations, recipe tweaks, or action items...",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted
                         )
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    minLines = 3,
-                    textStyle = LocalTextStyle.current.copy(
-                        fontFamily = SavyorSansFamily,
-                        fontSize = 14.sp,
-                        lineHeight = 20.sp,
-                        color = colors.inkPrimary
+                    }
+                    BasicTextField(
+                        value = textFieldValue,
+                        onValueChange = { updated ->
+                            textFieldValue = updated
+                            onDraftChange(updated.text)
+                        },
+                        textStyle = TextStyle(
+                            fontFamily = SavyorSansFamily,
+                            fontSize = 14.5.sp,
+                            lineHeight = 21.sp,
+                            color = colors.inkPrimary
+                        ),
+                        cursorBrush = SolidColor(colors.inkPrimary),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 72.dp)
+                            .focusRequester(focusRequester)
                     )
-                )
+                }
             } else {
                 if (userNote.isNotBlank()) {
                     Text(
@@ -1808,48 +2313,203 @@ fun MyNoteCard(
 }
 
 @Composable
+private fun YouTubeTimestampMomentsRow(
+    keyMoments: List<KeyMomentWithImage>,
+    onJumpToTimestamp: (Int) -> Unit
+) {
+    val colors = LocalSavyorColors.current
+    Column(modifier = Modifier.padding(bottom = 22.dp)) {
+        Text(
+            text = "Key moments (${keyMoments.size})",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.inkMuted,
+            modifier = Modifier.padding(horizontal = SavyorPageMargin, vertical = 6.dp)
+        )
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("youtube_timestamp_chips"),
+            contentPadding = PaddingValues(horizontal = SavyorPageMargin),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            itemsIndexed(keyMoments) { _, moment ->
+                val tsFormatted = formatYouTubeChipTimestamp(moment.timestampSec)
+                val cleanLabel = moment.label.replace(Regex("^\\[\\d+:\\d{2}\\]\\s*"), "").trim()
+                val chipText = if (cleanLabel.isNotBlank()) "$tsFormatted · $cleanLabel" else tsFormatted
+                Surface(
+                    onClick = { onJumpToTimestamp(moment.timestampSec) },
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.surfaceCard
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PlayArrow,
+                            contentDescription = "Jump to $tsFormatted",
+                            tint = colors.inkSecondary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = chipText,
+                            fontFamily = SavyorSansFamily,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.inkPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+internal fun formatYouTubeChipTimestamp(seconds: Int): String {
+    val safe = seconds.coerceAtLeast(0)
+    val hrs = safe / 3600
+    val mins = (safe % 3600) / 60
+    val secs = safe % 60
+    return if (hrs > 0) "%d:%02d:%02d".format(hrs, mins, secs) else "%02d:%02d".format(mins, secs)
+}
+
+@Composable
+private fun PlatformGlyphIcon(
+    platform: SourcePlatform,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    when {
+        platform.isYouTube() -> YouTubeGlyphIcon(tint = tint, modifier = modifier)
+        platform == SourcePlatform.TIKTOK -> TikTokGlyphIcon(tint = tint, modifier = modifier)
+        else -> InstagramGlyphIcon(tint = tint, modifier = modifier)
+    }
+}
+
+@Composable
+private fun YouTubeGlyphIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.testTag("icon_youtube")) {
+        val w = size.width
+        val h = size.height
+        val rectTop = h * 0.16f
+        val rectH = h * 0.68f
+        val strokeW = size.minDimension * 0.085f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(w * 0.06f, rectTop),
+            size = Size(w * 0.88f, rectH),
+            cornerRadius = CornerRadius(w * 0.22f, w * 0.22f),
+            style = Stroke(width = strokeW)
+        )
+        val tri = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.42f, h * 0.36f)
+            lineTo(w * 0.66f, h * 0.50f)
+            lineTo(w * 0.42f, h * 0.64f)
+            close()
+        }
+        drawPath(path = tri, color = tint)
+    }
+}
+
+@Composable
+private fun TikTokGlyphIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.testTag("icon_tiktok")) {
+        val w = size.width
+        val h = size.height
+        val strokeW = size.minDimension * 0.105f
+        // Stem
+        drawLine(
+            color = tint,
+            start = Offset(w * 0.56f, h * 0.14f),
+            end = Offset(w * 0.56f, h * 0.68f),
+            strokeWidth = strokeW,
+            cap = androidx.compose.ui.graphics.StrokeCap.Round
+        )
+        // Top flag curve
+        val flag = androidx.compose.ui.graphics.Path().apply {
+            moveTo(w * 0.56f, h * 0.16f)
+            quadraticBezierTo(w * 0.64f, h * 0.34f, w * 0.82f, h * 0.34f)
+        }
+        drawPath(
+            path = flag,
+            color = tint,
+            style = Stroke(width = strokeW, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        )
+        // Note loop at bottom-left
+        drawArc(
+            color = tint,
+            startAngle = 35f,
+            sweepAngle = 295f,
+            useCenter = false,
+            topLeft = Offset(w * 0.20f, h * 0.52f),
+            size = Size(w * 0.36f, h * 0.34f),
+            style = Stroke(width = strokeW, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        )
+    }
+}
+
+@Composable
 private fun InstagramGlyphIcon(
     tint: Color,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier) {
-        val strokeWidth = size.minDimension * 0.11f
-        val inset = strokeWidth / 2f
-        val corner = size.minDimension * 0.28f
+    Canvas(modifier = modifier.testTag("icon_instagram")) {
+        val outerPad = size.minDimension * 0.085f
+        val boxSide = size.minDimension - (outerPad * 2f)
+        val strokeWidth = size.minDimension * 0.085f
+        val inset = outerPad + strokeWidth / 2f
+        val corner = boxSide * 0.28f
         drawRoundRect(
             color = tint,
             topLeft = Offset(inset, inset),
-            size = Size(size.width - strokeWidth, size.height - strokeWidth),
+            size = Size(boxSide - strokeWidth, boxSide - strokeWidth),
             cornerRadius = CornerRadius(corner, corner),
             style = Stroke(width = strokeWidth)
         )
         drawCircle(
             color = tint,
-            radius = size.minDimension * 0.22f,
+            radius = boxSide * 0.22f,
             style = Stroke(width = strokeWidth)
         )
         drawCircle(
             color = tint,
-            radius = size.minDimension * 0.065f,
-            center = Offset(size.width * 0.75f, size.height * 0.25f)
+            radius = boxSide * 0.065f,
+            center = Offset(outerPad + boxSide * 0.74f, outerPad + boxSide * 0.26f)
         )
     }
 }
 
-private fun openInInstagram(context: Context, url: String) {
+private fun openYouTubeAtTimestamp(context: Context, videoId: String, timestampSec: Int) {
+    val url = PlatformUrlParser.youtubeDeepLinkUrl(videoId, timestampSec)
+    openInSourceApp(context, SourcePlatform.YOUTUBE_VIDEO, url)
+}
+
+private fun openInSourceApp(context: Context, platform: SourcePlatform, url: String) {
     val clean = url.trim()
     if (clean.isEmpty()) return
     val uri = Uri.parse(clean)
-    val igIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-        setPackage("com.instagram.android")
+    val preferredPackages = when {
+        platform.isYouTube() -> listOf("com.google.android.youtube")
+        platform == SourcePlatform.TIKTOK -> listOf("com.zhiliaoapp.musically", "com.ss.android.ugc.trill")
+        else -> listOf("com.instagram.android")
+    }
+    for (pkg in preferredPackages) {
+        val pkgIntent = Intent(Intent.ACTION_VIEW, uri).apply { setPackage(pkg) }
+        val launched = runCatching { context.startActivity(pkgIntent); true }.getOrDefault(false)
+        if (launched) return
     }
     try {
-        context.startActivity(igIntent)
+        context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), "Open video in"))
     } catch (_: Exception) {
-        try {
-            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), "Open reel in"))
-        } catch (_: Exception) {
-            Toast.makeText(context, "No app available to open link", Toast.LENGTH_SHORT).show()
-        }
+        Toast.makeText(context, "No app available to open link", Toast.LENGTH_SHORT).show()
     }
 }

@@ -17,11 +17,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -43,15 +40,24 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.savyor.app.BuildConfig
+import com.savyor.app.data.local.EncryptedSettingsManager
+import com.savyor.app.data.local.QuotaTracker
 import com.savyor.app.data.remote.GeminiModelOption
 import com.savyor.app.ui.components.BulkImportSheet
 import com.savyor.app.ui.theme.*
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateBack: () -> Unit,
     onNavigateToManageCategories: () -> Unit = {},
+    onNavigateToUpdate: () -> Unit = {},
     onReplayTutorial: () -> Unit = {}
 ) {
     val colors = LocalSavyorColors.current
@@ -62,6 +68,9 @@ fun SettingsScreen(
     val isWifiOnly by viewModel.isWifiOnly.collectAsState()
     val showUseWhenCues by viewModel.showUseWhenCues.collectAsState()
     val shareAnonymousDiagnostics by viewModel.shareAnonymousDiagnostics.collectAsState()
+    val reminderDelayHours by viewModel.reminderDelayHours.collectAsState()
+    val reminderDisplayLabel by viewModel.reminderDisplayLabel.collectAsState()
+    val bufferedDiagnosticsCount by viewModel.bufferedDiagnosticsCount.collectAsState()
     val quotaSnapshot by viewModel.quotaSnapshot.collectAsState()
     val ytDlpVersion by viewModel.ytDlpVersion.collectAsState()
     val ytDlpLatestVersion by viewModel.ytDlpLatestVersion.collectAsState()
@@ -89,6 +98,8 @@ fun SettingsScreen(
     var showApiKeyDialog by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showAppUpdateDialog by remember { mutableStateOf(false) }
+    var showReminderMenu by remember { mutableStateOf(false) }
+    var showCustomReminderDialog by remember { mutableStateOf(false) }
     var showClearSnapshotsDialog by remember { mutableStateOf(false) }
     var showBulkImportSheet by remember { mutableStateOf(false) }
     var showVideoExportSheet by remember { mutableStateOf(false) }
@@ -172,14 +183,15 @@ fun SettingsScreen(
                             .fillMaxWidth()
                             .statusBarsPadding()
                             .height(54.dp)
-                            .padding(horizontal = 8.dp),
+                            .padding(horizontal = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = onNavigateBack) {
                             Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
                                 contentDescription = "Back",
-                                tint = colors.inkPrimary
+                                tint = colors.inkPrimary,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                         Spacer(modifier = Modifier.width(6.dp))
@@ -199,8 +211,8 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(
                     top = innerPadding.calculateTopPadding() + 8.dp,
                     bottom = navBarBottom + 36.dp,
-                    start = 16.dp,
-                    end = 16.dp
+                    start = SavyorPageMargin,
+                    end = SavyorPageMargin
                 ),
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
@@ -235,7 +247,7 @@ fun SettingsScreen(
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .clip(RoundedCornerShape(9.dp))
+                                                .clip(RoundedCornerShape(8.dp))
                                                 .background(if (selected) colors.surfaceElevated else Color.Transparent)
                                                 .clickable {
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -268,7 +280,7 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                 Text(
-                                    text = "Show 'Use when' cues",
+                                    text = "Quick context cue",
                                     fontFamily = SavyorSansFamily,
                                     fontWeight = FontWeight.Medium,
                                     fontSize = 14.5.sp,
@@ -276,7 +288,7 @@ fun SettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Display contextual usage cues at the bottom of Reel notes",
+                                    text = "Show short when-to-open cues at the bottom of notes",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.inkMuted
                                 )
@@ -287,11 +299,102 @@ fun SettingsScreen(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.setShowUseWhenCues(it)
                                 },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = colors.ctaFg,
-                                    checkedTrackColor = colors.ctaBg
-                                )
+                                colors = savyorSwitchColors(colors)
                             )
+                        }
+
+                        SettingsHairline()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Remind later timer",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Delay or scheduled time for notification reminders",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Box {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.surfaceRecessed,
+                                    modifier = Modifier.clickable {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showReminderMenu = true
+                                    }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = reminderDisplayLabel,
+                                            fontFamily = SavyorSansFamily,
+                                            fontSize = 12.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.inkPrimary
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Outlined.ArrowDropDown,
+                                            contentDescription = "Choose reminder timer",
+                                            tint = colors.inkMuted,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                DropdownMenu(
+                                    expanded = showReminderMenu,
+                                    onDismissRequest = { showReminderMenu = false },
+                                    modifier = Modifier.background(colors.surfaceElevated)
+                                ) {
+                                    EncryptedSettingsManager.REMINDER_PRESET_HOURS.forEach { hrs ->
+                                        val label = if (hrs == 1) "1 hour" else "$hrs hours"
+                                        DropdownMenuItem(
+                                            text = {
+                                                Text(
+                                                    text = label,
+                                                    fontFamily = SavyorSansFamily,
+                                                    color = colors.inkPrimary
+                                                )
+                                            },
+                                            onClick = {
+                                                showReminderMenu = false
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                viewModel.setReminderDelayHours(hrs)
+                                            }
+                                        )
+                                    }
+                                    HorizontalDivider(color = colors.borderSubtle, thickness = 0.5.dp)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Custom...",
+                                                fontFamily = SavyorSansFamily,
+                                                fontWeight = FontWeight.Medium,
+                                                color = colors.unreadFg
+                                            )
+                                        },
+                                        onClick = {
+                                            showReminderMenu = false
+                                            showCustomReminderDialog = true
+                                        }
+                                    )
+                                }
+                            }
                         }
 
                         SettingsHairline()
@@ -316,9 +419,10 @@ fun SettingsScreen(
                                 color = colors.inkPrimary
                             )
                             Icon(
-                                imageVector = Icons.Default.ChevronRight,
+                                imageVector = Icons.Outlined.ChevronRight,
                                 contentDescription = null,
-                                tint = colors.inkMuted
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -329,8 +433,11 @@ fun SettingsScreen(
                     SectionLabel("Gemini AI")
                     Spacer(modifier = Modifier.height(8.dp))
 
+                    val localResetTime = remember(quotaSnapshot.dateKeyPt) {
+                        QuotaTracker.formattedLocalResetTime()
+                    }
                     MatteSettingsGroup {
-                        // Daily AI Quota circular ring
+                        // Daily AI Quota circular ring + local reset time
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -349,9 +456,9 @@ fun SettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 val detailText = if (quotaSnapshot.hit429) {
-                                    "Rate limited (HTTP 429) · Resets midnight PT"
+                                    "Rate limited · Resets at $localResetTime"
                                 } else {
-                                    "${quotaSnapshot.requestsUsed} requests · Resets midnight PT"
+                                    "Today: ${quotaSnapshot.requestsUsed} requests · Resets at $localResetTime"
                                 }
                                 Text(
                                     text = detailText,
@@ -386,12 +493,10 @@ fun SettingsScreen(
                                     color = colors.inkMuted
                                 )
                             }
-                            FilledTonalButton(
-                                onClick = { showApiKeyDialog = true },
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Set key", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
-                            }
+                            SettingsActionButton(
+                                text = "Set key",
+                                onClick = { showApiKeyDialog = true }
+                            )
                         }
 
                         SettingsHairline()
@@ -427,9 +532,10 @@ fun SettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Icon(
-                                    imageVector = Icons.Default.ChevronRight,
+                                    imageVector = Icons.Outlined.ChevronRight,
                                     contentDescription = null,
-                                    tint = colors.inkMuted
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                         }
@@ -443,17 +549,12 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                FilledTonalButton(
-                                    onClick = { viewModel.testGeminiConnection() },
+                                SettingsActionButton(
+                                    text = "Test connection",
                                     enabled = !isTestingConnection,
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
-                                    if (isTestingConnection) {
-                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                    }
-                                    Text("Test connection", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
-                                }
+                                    isLoading = isTestingConnection,
+                                    onClick = { viewModel.testGeminiConnection() }
+                                )
 
                                 when {
                                     isTestingConnection -> {
@@ -521,10 +622,7 @@ fun SettingsScreen(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.setWifiOnly(it)
                                 },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = colors.ctaFg,
-                                    checkedTrackColor = colors.ctaBg
-                                )
+                                colors = savyorSwitchColors(colors)
                             )
                         }
 
@@ -556,7 +654,7 @@ fun SettingsScreen(
                                     color = colors.inkMuted
                                 )
                             }
-                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.inkMuted)
+                            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(20.dp))
                         }
 
                         SettingsHairline()
@@ -602,17 +700,12 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                            FilledTonalButton(
-                                onClick = { viewModel.updateYtDlpEngine() },
+                            SettingsActionButton(
+                                text = "Update",
                                 enabled = !isUpdatingEngine,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                if (isUpdatingEngine) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                }
-                                Text("Update", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
-                            }
+                                isLoading = isUpdatingEngine,
+                                onClick = { viewModel.updateYtDlpEngine() }
+                            )
                         }
 
                         SettingsHairline()
@@ -620,6 +713,10 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onNavigateToUpdate()
+                                }
                                 .padding(horizontal = 16.dp, vertical = 14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
@@ -634,12 +731,12 @@ fun SettingsScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 val appSub = when (appUpdateStatus) {
-                                    "UP_TO_DATE" -> "v${BuildConfig.VERSION_NAME} · Up to date"
+                                    "UP_TO_DATE" -> "v${BuildConfig.VERSION_NAME} · Up to date (tap for release notes)"
                                     "UPDATE_AVAILABLE" -> "v${BuildConfig.VERSION_NAME} · v${availableAppUpdate?.versionName ?: ""} available"
                                     "DOWNLOADING" -> "Downloading update $appUpdateDownloadProgress%"
                                     "READY_TO_INSTALL" -> "Ready to install"
                                     "ERROR" -> "v${BuildConfig.VERSION_NAME} · Check failed"
-                                    else -> "v${BuildConfig.VERSION_NAME}"
+                                    else -> "v${BuildConfig.VERSION_NAME} · Tap for updates & changelog"
                                 }
                                 Text(
                                     text = appSub,
@@ -648,25 +745,20 @@ fun SettingsScreen(
                                 )
                             }
                             val hasUpdate = availableAppUpdate != null
-                            FilledTonalButton(
-                                onClick = {
-                                    if (hasUpdate) showAppUpdateDialog = true
-                                    else viewModel.checkForAppUpdate(force = true)
-                                },
-                                enabled = appUpdateStatus != "CHECKING",
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                if (appUpdateStatus == "CHECKING" || appUpdateStatus == "DOWNLOADING") {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                }
-                                val btnLabel = when (appUpdateStatus) {
-                                    "READY_TO_INSTALL" -> "Install"
-                                    "DOWNLOADING" -> "$appUpdateDownloadProgress%"
-                                    else -> if (hasUpdate) "Update" else "Check"
-                                }
-                                Text(btnLabel, fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
+                            val btnLabel = when (appUpdateStatus) {
+                                "READY_TO_INSTALL" -> "Install"
+                                "DOWNLOADING" -> "$appUpdateDownloadProgress%"
+                                else -> if (hasUpdate) "Update" else "Check"
                             }
+                            SettingsActionButton(
+                                text = btnLabel,
+                                enabled = appUpdateStatus != "CHECKING",
+                                isLoading = appUpdateStatus == "CHECKING" || appUpdateStatus == "DOWNLOADING",
+                                onClick = {
+                                    if (hasUpdate) onNavigateToUpdate()
+                                    else viewModel.checkForAppUpdate(force = true)
+                                }
+                            )
                         }
                     }
                 }
@@ -693,7 +785,7 @@ fun SettingsScreen(
                                     Icons.Outlined.Folder,
                                     contentDescription = null,
                                     tint = colors.inkPrimary,
-                                    modifier = Modifier.size(20.dp)
+                                    modifier = Modifier.size(22.dp)
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column {
@@ -712,7 +804,7 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.inkMuted)
+                            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -746,16 +838,14 @@ fun SettingsScreen(
                                     color = colors.inkMuted
                                 )
                             }
-                            FilledTonalButton(
+                            SettingsActionButton(
+                                text = "Export",
+                                enabled = !isBackingUp && !isRestoring,
                                 onClick = {
                                     pendingExportIncludeSnapshots = false
                                     exportBackupLauncher.launch("savyor-notes-${System.currentTimeMillis()}.zip")
-                                },
-                                enabled = !isBackingUp && !isRestoring,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Export", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
-                            }
+                                }
+                            )
                         }
 
                         SettingsHairline()
@@ -795,20 +885,15 @@ fun SettingsScreen(
                                     )
                                 }
                             }
-                            FilledTonalButton(
+                            SettingsActionButton(
+                                text = "Export",
+                                enabled = !isBackingUp && !isRestoring,
+                                isLoading = isBackingUp,
                                 onClick = {
                                     pendingExportIncludeSnapshots = true
                                     exportBackupLauncher.launch("savyor-full-backup-${System.currentTimeMillis()}.zip")
-                                },
-                                enabled = !isBackingUp && !isRestoring,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                if (isBackingUp) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
-                                    Spacer(modifier = Modifier.width(4.dp))
                                 }
-                                Text("Export", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
-                            }
+                            )
                         }
 
                         SettingsHairline()
@@ -836,19 +921,14 @@ fun SettingsScreen(
                                     color = colors.inkMuted
                                 )
                             }
-                            FilledTonalButton(
+                            SettingsActionButton(
+                                text = "Restore",
+                                enabled = !isBackingUp && !isRestoring,
+                                isLoading = isRestoring,
                                 onClick = {
                                     importBackupLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
-                                },
-                                enabled = !isBackingUp && !isRestoring,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                if (isRestoring) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
-                                    Spacer(modifier = Modifier.width(4.dp))
                                 }
-                                Text("Restore", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
-                            }
+                            )
                         }
 
                         SettingsHairline()
@@ -883,7 +963,7 @@ fun SettingsScreen(
                             if (isExportingVideos) {
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
                             } else {
-                                Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.inkMuted)
+                                Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(20.dp))
                             }
                         }
                     }
@@ -908,16 +988,11 @@ fun SettingsScreen(
 
                             Spacer(modifier = Modifier.height(14.dp))
 
-                            FilledTonalButton(
-                                onClick = { showClearSnapshotsDialog = true },
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = colors.errorBg,
-                                    contentColor = colors.errorFg
-                                ),
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Clear snapshots cache", fontFamily = SavyorSansFamily, fontSize = 12.5.sp)
-                            }
+                            SettingsActionButton(
+                                text = "Clear snapshots cache",
+                                isDestructive = true,
+                                onClick = { showClearSnapshotsDialog = true }
+                            )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = "Clears key-moment frames only. Cover thumbnails are always preserved.",
@@ -937,7 +1012,7 @@ fun SettingsScreen(
                     MatteSettingsGroup {
                         Column(modifier = Modifier.padding(16.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null, tint = colors.inkPrimary, modifier = Modifier.size(19.dp))
+                                Icon(Icons.Outlined.BatteryChargingFull, contentDescription = null, tint = colors.inkPrimary, modifier = Modifier.size(20.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     oemTitle,
@@ -953,8 +1028,9 @@ fun SettingsScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkMuted
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            FilledTonalButton(
+                            Spacer(modifier = Modifier.height(10.dp))
+                            SettingsActionButton(
+                                text = "Open app settings",
                                 onClick = {
                                     try {
                                         val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
@@ -964,11 +1040,8 @@ fun SettingsScreen(
                                     } catch (_: Exception) {
                                         context.startActivity(Intent(Settings.ACTION_SETTINGS))
                                     }
-                                },
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                Text("Open app settings", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
-                            }
+                                }
+                            )
                         }
                     }
                 }
@@ -1007,10 +1080,42 @@ fun SettingsScreen(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.setShareAnonymousDiagnostics(it)
                                 },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = colors.ctaFg,
-                                    checkedTrackColor = colors.ctaBg
+                                colors = savyorSwitchColors(colors)
+                            )
+                        }
+
+                        SettingsHairline()
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    "Send anonymous diagnostics",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
                                 )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    if (bufferedDiagnosticsCount > 0) {
+                                        "$bufferedDiagnosticsCount scrubbed event(s) buffered locally"
+                                    } else {
+                                        "No buffered diagnostic events yet"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            SettingsActionButton(
+                                text = "Send",
+                                enabled = bufferedDiagnosticsCount > 0,
+                                onClick = { viewModel.sendAnonymousDiagnostics() }
                             )
                         }
 
@@ -1038,19 +1143,14 @@ fun SettingsScreen(
                                     color = colors.inkMuted
                                 )
                             }
-                            FilledTonalButton(
+                            SettingsActionButton(
+                                text = "Export",
+                                enabled = !isExportingTelemetry,
+                                isLoading = isExportingTelemetry,
                                 onClick = {
                                     exportTelemetryLauncher.launch("savyor-telemetry-${System.currentTimeMillis()}.json")
-                                },
-                                enabled = !isExportingTelemetry,
-                                shape = RoundedCornerShape(10.dp)
-                            ) {
-                                if (isExportingTelemetry) {
-                                    CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.inkPrimary)
-                                    Spacer(modifier = Modifier.width(4.dp))
                                 }
-                                Text("Export", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
-                            }
+                            )
                         }
                     }
                 }
@@ -1138,7 +1238,7 @@ fun SettingsScreen(
                             }
                             if (selected) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Check,
+                                    imageVector = Icons.Outlined.Check,
                                     contentDescription = null,
                                     tint = colors.inkPrimary,
                                     modifier = Modifier.size(18.dp)
@@ -1237,7 +1337,7 @@ fun SettingsScreen(
                             fontSize = 14.sp,
                             color = colors.inkPrimary
                         )
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.inkMuted)
+                        Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(20.dp))
                     }
                 }
 
@@ -1266,7 +1366,7 @@ fun SettingsScreen(
                                 fontSize = 14.sp,
                                 color = colors.inkPrimary
                             )
-                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = colors.inkMuted)
+                            Icon(Icons.Outlined.ChevronRight, contentDescription = null, tint = colors.inkMuted, modifier = Modifier.size(20.dp))
                         }
                     }
                 }
@@ -1347,7 +1447,7 @@ fun SettingsScreen(
                                         )
                                     }
                                     IconButton(onClick = { keyInput = ""; keyError = null }, modifier = Modifier.size(32.dp)) {
-                                        Icon(Icons.Default.Clear, contentDescription = "Clear input", tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
+                                        Icon(Icons.Outlined.Close, contentDescription = "Clear input", tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
                                     }
                                 } else {
                                     IconButton(
@@ -1407,7 +1507,6 @@ fun SettingsScreen(
     if (showAppUpdateDialog && availableAppUpdate != null) {
         val info = availableAppUpdate!!
         val isDownloading = appUpdateStatus == "DOWNLOADING"
-        val isReady = appUpdateStatus == "READY_TO_INSTALL"
         val mb = "%.1f".format(info.asset.sizeBytes.toDouble() / (1024 * 1024))
         AlertDialog(
             onDismissRequest = { if (!isDownloading) showAppUpdateDialog = false },
@@ -1434,17 +1533,15 @@ fun SettingsScreen(
             },
             confirmButton = {
                 Button(
-                    onClick = { viewModel.downloadAndInstallAppUpdate() },
-                    enabled = !isDownloading,
+                    onClick = {
+                        viewModel.downloadAndInstallAppUpdate()
+                        showAppUpdateDialog = false
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.ctaBg, contentColor = colors.ctaFg),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text(
-                        when {
-                            isDownloading -> "Downloading..."
-                            isReady -> "Install update"
-                            else -> "Download & install"
-                        },
+                        text = "Open release",
                         fontFamily = SavyorSansFamily,
                         fontWeight = FontWeight.Medium
                     )
@@ -1456,6 +1553,232 @@ fun SettingsScreen(
                         Text("Later", fontFamily = SavyorSansFamily, color = colors.inkSecondary)
                     }
                 }
+            }
+        )
+    }
+
+    if (showCustomReminderDialog) {
+        CustomReminderTimerDialog(
+            initialHours = reminderDelayHours,
+            onDismiss = { showCustomReminderDialog = false },
+            onSaveHours = { hrs ->
+                viewModel.setReminderDelayHours(hrs)
+                showCustomReminderDialog = false
+            },
+            onSaveDateTime = { epochMs ->
+                viewModel.setReminderCustomDateTime(epochMs)
+                showCustomReminderDialog = false
+            }
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun CustomReminderTimerDialog(
+    initialHours: Int,
+    onDismiss: () -> Unit,
+    onSaveHours: (Int) -> Unit,
+    onSaveDateTime: (Long) -> Unit
+) {
+    val colors = LocalSavyorColors.current
+    var selectedTab by remember { mutableIntStateOf(0) } // 0 = By hours, 1 = Date & time
+    var hoursText by remember { mutableStateOf(initialHours.toString()) }
+    var pickedDate by remember { mutableStateOf(LocalDate.now()) }
+    val defaultTime = remember {
+        LocalTime.now().plusHours(1).withSecond(0).withNano(0)
+    }
+    var pickedTime by remember { mutableStateOf(defaultTime) }
+    var showDatePicker by remember { mutableStateOf(false) }
+    var showTimePicker by remember { mutableStateOf(false) }
+
+    val parsedHours = hoursText.trim().toIntOrNull()
+    val hoursValid = parsedHours != null && parsedHours in 1..168
+    val candidateDateTime = remember(pickedDate, pickedTime) {
+        LocalDateTime.of(pickedDate, pickedTime).atZone(ZoneId.systemDefault())
+    }
+    val candidateEpochMs = candidateDateTime.toInstant().toEpochMilli()
+    val dateTimeValid = candidateEpochMs > System.currentTimeMillis() + 30_000L
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.surfaceElevated,
+        shape = RoundedCornerShape(18.dp),
+        title = {
+            Text(
+                text = "Custom reminder timer",
+                style = MaterialTheme.typography.titleLarge,
+                color = colors.inkPrimary
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.surfaceRecessed,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("By hours", "Date & time").forEachIndexed { idx, label ->
+                            val selected = selectedTab == idx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(if (selected) colors.surfaceElevated else Color.Transparent)
+                                    .clickable { selectedTab = idx }
+                                    .padding(vertical = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = label,
+                                    fontFamily = SavyorSansFamily,
+                                    fontSize = 13.sp,
+                                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                                    color = if (selected) colors.inkPrimary else colors.inkMuted
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (selectedTab == 0) {
+                    OutlinedTextField(
+                        value = hoursText,
+                        onValueChange = { raw ->
+                            if (raw.length <= 3 && raw.all { it.isDigit() }) {
+                                hoursText = raw
+                            }
+                        },
+                        label = { Text("Hours (1 - 168)", fontFamily = SavyorSansFamily) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        isError = hoursText.isNotEmpty() && !hoursValid,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp)
+                    )
+                    Text(
+                        text = if (hoursValid) {
+                            "Reminder fires $parsedHours hour(s) after you tap Remind later."
+                        } else {
+                            "Enter between 1 and 168 hours."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (hoursText.isNotEmpty() && !hoursValid) colors.errorFg else colors.inkMuted
+                    )
+                } else {
+                    val dateLabel = pickedDate.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy"))
+                    val timeLabel = pickedTime.format(DateTimeFormatter.ofPattern("h:mm a"))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showDatePicker = true },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(dateLabel, fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                        }
+                        OutlinedButton(
+                            onClick = { showTimePicker = true },
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(timeLabel, fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                        }
+                    }
+                    Text(
+                        text = if (dateTimeValid) {
+                            "Scheduled for ${candidateDateTime.format(DateTimeFormatter.ofPattern("MMM d, h:mm a"))}"
+                        } else {
+                            "Pick a date & time in the future."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (!dateTimeValid) colors.errorFg else colors.inkMuted
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (selectedTab == 0 && hoursValid && parsedHours != null) {
+                        onSaveHours(parsedHours)
+                    } else if (selectedTab == 1 && dateTimeValid) {
+                        onSaveDateTime(candidateEpochMs)
+                    }
+                },
+                enabled = if (selectedTab == 0) hoursValid else dateTimeValid,
+                colors = ButtonDefaults.buttonColors(containerColor = colors.ctaBg, contentColor = colors.ctaFg),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Text("Save", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", fontFamily = SavyorSansFamily, color = colors.inkSecondary)
+            }
+        }
+    )
+
+    if (showDatePicker) {
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = pickedDate.atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            pickedDate = Instant.ofEpochMilli(millis).atZone(ZoneId.of("UTC")).toLocalDate()
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("OK", fontFamily = SavyorSansFamily)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel", fontFamily = SavyorSansFamily)
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+
+    if (showTimePicker) {
+        val timePickerState = rememberTimePickerState(
+            initialHour = pickedTime.hour,
+            initialMinute = pickedTime.minute,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { showTimePicker = false },
+            containerColor = colors.surfaceElevated,
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        pickedTime = LocalTime.of(timePickerState.hour, timePickerState.minute)
+                        showTimePicker = false
+                    }
+                ) {
+                    Text("OK", fontFamily = SavyorSansFamily)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTimePicker = false }) {
+                    Text("Cancel", fontFamily = SavyorSansFamily)
+                }
+            },
+            text = {
+                TimePicker(state = timePickerState)
             }
         )
     }
@@ -1503,12 +1826,49 @@ private fun QuotaCircularRing(remainingPercent: Int) {
 }
 
 @Composable
+private fun SettingsActionButton(
+    text: String,
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    isLoading: Boolean = false,
+    isDestructive: Boolean = false
+) {
+    val colors = LocalSavyorColors.current
+    TextButton(
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+    ) {
+        if (isLoading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = if (isDestructive) colors.errorFg else colors.inkPrimary
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        Text(
+            text = text,
+            fontFamily = SavyorSansFamily,
+            fontWeight = FontWeight.Medium,
+            fontSize = 13.sp,
+            color = when {
+                !enabled -> colors.inkMuted
+                isDestructive -> colors.errorFg
+                else -> colors.inkPrimary
+            }
+        )
+    }
+}
+
+@Composable
 private fun MatteSettingsGroup(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val colors = LocalSavyorColors.current
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(SavyorCardRadius),
         color = colors.surfaceCard,
         modifier = Modifier.fillMaxWidth()
     ) {
