@@ -72,6 +72,8 @@ hosting_test_results.json
 .gradle/
 **/build/
 local.properties
+captures/
+releases/
 spikes/
 *.apk
 *.aab
