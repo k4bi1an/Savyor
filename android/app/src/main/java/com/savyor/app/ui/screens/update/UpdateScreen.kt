@@ -400,11 +400,11 @@ fun UpdateScreen(
                                 )
                             }
                             val bullets = listOf(
-                                "Rebuilt the top category tab strip on a non-disposing scrollable row so dragging a category to the end never vanishes or snaps back.",
-                                "Eliminated homepage jitters when switching from any category back to All by preventing intermediate pager feedback loops and off-thread image checks.",
-                                "Moved Visual memory cue to the very bottom of Reel notes and aligned numbered list badges cleanly with the first line of content.",
-                                "Set Gemini 3.5 Flash-Lite as the default AI model for new users.",
-                                "Streamlined Remind later timer presets to 1 hour, 6 hours, and 24 hours (plus Custom)."
+                                "Multi-platform capture: Instagram Reels/Posts, TikTok videos, YouTube Shorts, and long YouTube videos (0 MB YouTube video downloads).",
+                                "Filter & Sort by Saved from app (Instagram, TikTok, or YouTube), status, starred, and custom date ranges.",
+                                "In-Note Assistant ('Ask'): smart multi-tool escalation with Google Search grounding, Europe PMC science studies, creator channel lookup, verified URL/GitHub chips, and 1-tap Add to My note.",
+                                "Resilient YouTube analysis with background polling checkpoints and automatic :generateContent fallback.",
+                                "Polished full-height bottom sheets, keyboard-safe chat composer bar, and balanced adaptive launcher & splash icons."
                             )
                             bullets.forEach { bullet ->
                                 Row(modifier = Modifier.fillMaxWidth()) {

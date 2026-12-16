@@ -1,6 +1,7 @@
 package com.savyor.app.ui.screens.settings
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.lifecycle.AndroidViewModel
@@ -11,15 +12,19 @@ import com.savyor.app.data.local.BackupRestoreManager
 import com.savyor.app.data.local.EncryptedSettingsManager
 import com.savyor.app.data.local.QuotaSnapshot
 import com.savyor.app.data.local.QuotaTracker
+import com.savyor.app.data.local.ReminderPreferences
 import com.savyor.app.data.local.SavyorDatabase
 import com.savyor.app.data.local.SnapshotCacheManager
 import com.savyor.app.data.local.entity.CategoryEntity
+import com.savyor.app.data.local.entity.ReelEntity
 import com.savyor.app.data.remote.*
 import com.savyor.app.ui.theme.SavyorThemeMode
 import com.savyor.app.ui.theme.SavyorThemeState
+import com.savyor.app.work.AutoBackupWorker
 import com.savyor.app.work.BulkImportState
 import com.savyor.app.work.BulkImportStatus
 import com.savyor.app.work.BulkImportWorker
+import com.savyor.app.work.ReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.*
@@ -36,6 +41,7 @@ data class StorageStats(
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
 
     private val settings = EncryptedSettingsManager(application)
+    private val reminderPrefs = ReminderPreferences(application)
     private val quotaTracker = QuotaTracker(application)
     private val geminiClient = GeminiFilesClient(quotaTracker = quotaTracker)
     private val ytEngine = YtDlpEngine(application)
@@ -69,8 +75,38 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _reminderDisplayLabel = MutableStateFlow(settings.getReminderDisplayLabel())
     val reminderDisplayLabel: StateFlow<String> = _reminderDisplayLabel.asStateFlow()
 
+    private val _reminderEnabled = MutableStateFlow(reminderPrefs.enabled)
+    val reminderEnabled: StateFlow<Boolean> = _reminderEnabled.asStateFlow()
+
+    private val _reminderIntervalHours = MutableStateFlow(reminderPrefs.intervalHours)
+    val reminderIntervalHours: StateFlow<Int> = _reminderIntervalHours.asStateFlow()
+
+    private val _reminderPreferredHour = MutableStateFlow(reminderPrefs.preferredHour)
+    val reminderPreferredHour: StateFlow<Int> = _reminderPreferredHour.asStateFlow()
+
+    private val _reminderIncludeStarredOnly = MutableStateFlow(reminderPrefs.includeStarredOnly)
+    val reminderIncludeStarredOnly: StateFlow<Boolean> = _reminderIncludeStarredOnly.asStateFlow()
+
+    private val _reminderQuietHoursEnabled = MutableStateFlow(reminderPrefs.quietHoursEnabled)
+    val reminderQuietHoursEnabled: StateFlow<Boolean> = _reminderQuietHoursEnabled.asStateFlow()
+
+    private val _isSendingTestReminder = MutableStateFlow(false)
+    val isSendingTestReminder: StateFlow<Boolean> = _isSendingTestReminder.asStateFlow()
+
     private val _bufferedDiagnosticsCount = MutableStateFlow(AnonymousTelemetryReporter.getBufferedEventsCount(application))
     val bufferedDiagnosticsCount: StateFlow<Int> = _bufferedDiagnosticsCount.asStateFlow()
+
+    private val _autoBackupEnabled = MutableStateFlow(settings.autoBackupEnabled)
+    val autoBackupEnabled: StateFlow<Boolean> = _autoBackupEnabled.asStateFlow()
+
+    private val _autoBackupTreeUri = MutableStateFlow(settings.autoBackupTreeUri)
+    val autoBackupTreeUri: StateFlow<String> = _autoBackupTreeUri.asStateFlow()
+
+    private val _lastAutoBackupMs = MutableStateFlow(settings.lastAutoBackupMs)
+    val lastAutoBackupMs: StateFlow<Long> = _lastAutoBackupMs.asStateFlow()
+
+    val trashedReels: StateFlow<List<ReelEntity>> = db.reelDao().getTrashedReels()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _quotaSnapshot = MutableStateFlow(quotaTracker.getSnapshot())
     val quotaSnapshot: StateFlow<QuotaSnapshot> = _quotaSnapshot.asStateFlow()
@@ -259,6 +295,56 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _reminderMode.value = settings.reminderMode
         _reminderTargetEpochMs.value = targetEpochMs
         _reminderDisplayLabel.value = settings.getReminderDisplayLabel()
+    }
+
+    fun setReminderEnabled(enabled: Boolean) {
+        reminderPrefs.enabled = enabled
+        _reminderEnabled.value = enabled
+        ReminderScheduler.syncSchedule(getApplication())
+    }
+
+    fun setReminderIntervalHours(hours: Int) {
+        reminderPrefs.intervalHours = hours
+        _reminderIntervalHours.value = reminderPrefs.intervalHours
+        ReminderScheduler.syncSchedule(getApplication())
+    }
+
+    fun setReminderPreferredHour(hour: Int) {
+        reminderPrefs.preferredHour = hour
+        _reminderPreferredHour.value = reminderPrefs.preferredHour
+        ReminderScheduler.syncSchedule(getApplication())
+    }
+
+    fun setReminderIncludeStarredOnly(starredOnly: Boolean) {
+        reminderPrefs.includeStarredOnly = starredOnly
+        _reminderIncludeStarredOnly.value = starredOnly
+    }
+
+    fun setReminderQuietHoursEnabled(enabled: Boolean) {
+        reminderPrefs.quietHoursEnabled = enabled
+        _reminderQuietHoursEnabled.value = enabled
+        ReminderScheduler.syncSchedule(getApplication())
+    }
+
+    fun sendTestReminder() {
+        if (_isSendingTestReminder.value) return
+        _isSendingTestReminder.value = true
+        viewModelScope.launch {
+            try {
+                val sent = withContext(Dispatchers.IO) {
+                    ReminderScheduler.sendTestReminderNow(getApplication())
+                }
+                if (sent) {
+                    _backupRestoreMessage.emit("Test reminder notification sent")
+                } else {
+                    _backupRestoreMessage.emit("No unread reels available to remind about")
+                }
+            } catch (e: Exception) {
+                _backupRestoreMessage.emit("Failed to send test reminder: ${e.message ?: "unknown error"}")
+            } finally {
+                _isSendingTestReminder.value = false
+            }
+        }
     }
 
     fun refreshDiagnosticsCount() {
@@ -618,6 +704,68 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         _discoveredImportItems.value = emptyList()
         viewModelScope.launch {
             _backupRestoreMessage.emit("Queued ${selectedUrls.size} items sequentially on Wi-Fi")
+        }
+    }
+
+    fun setAutoBackupFolder(uri: Uri) {
+        val app = getApplication<Application>()
+        runCatching {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            app.contentResolver.takePersistableUriPermission(uri, flags)
+        }
+        val uriString = uri.toString()
+        settings.autoBackupTreeUri = uriString
+        settings.autoBackupEnabled = true
+        _autoBackupTreeUri.value = uriString
+        _autoBackupEnabled.value = true
+        AutoBackupWorker.schedule(app)
+        viewModelScope.launch {
+            _backupRestoreMessage.emit("Weekly auto-backup folder saved")
+        }
+    }
+
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        val app = getApplication<Application>()
+        settings.autoBackupEnabled = enabled
+        _autoBackupEnabled.value = enabled
+        if (enabled && settings.autoBackupTreeUri.isNotBlank()) {
+            AutoBackupWorker.schedule(app)
+        } else if (!enabled) {
+            AutoBackupWorker.cancel(app)
+        }
+    }
+
+    fun restoreFromTrash(shortcode: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                db.reelDao().restoreFromTrash(shortcode)
+            }
+            _backupRestoreMessage.emit("Reel restored to library")
+        }
+    }
+
+    fun permanentlyDeleteFromTrash(shortcode: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val snapshotDir = File(getApplication<Application>().filesDir, "snapshots/$shortcode")
+                if (snapshotDir.exists()) snapshotDir.deleteRecursively()
+                db.reelDao().deleteByShortcode(shortcode)
+            }
+            _backupRestoreMessage.emit("Reel permanently deleted")
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val trashed = db.reelDao().getTrashedReelsOnce()
+                trashed.forEach { reel ->
+                    val snapshotDir = File(getApplication<Application>().filesDir, "snapshots/${reel.shortcode}")
+                    if (snapshotDir.exists()) snapshotDir.deleteRecursively()
+                }
+                db.reelDao().emptyTrash()
+            }
+            _backupRestoreMessage.emit("Trash emptied")
         }
     }
 }

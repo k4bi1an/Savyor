@@ -15,7 +15,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.ClickableText
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Send
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -29,9 +31,16 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.savyor.app.data.local.entity.ReelEntity
@@ -78,8 +87,12 @@ fun InNoteAssistantSheet(
         }
     }
 
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        windowInsets = WindowInsets(0, 0, 0, 0),
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = colors.surfaceElevated,
         scrimColor = Color.Black.copy(alpha = 0.45f),
@@ -97,9 +110,10 @@ fun InNoteAssistantSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.78f)
+                .statusBarsPadding()
                 .navigationBarsPadding()
                 .imePadding()
+                .fillMaxHeight(0.84f)
                 .padding(horizontal = SavyorPageMargin)
                 .padding(bottom = 14.dp)
         ) {
@@ -436,10 +450,20 @@ private fun ChatBubbleItem(
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = message.text,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (message.isError) colors.errorFg else colors.inkPrimary
+            val textColor = if (message.isError) colors.errorFg else colors.inkPrimary
+            val formattedText = remember(message.text, colors.unreadFg) {
+                parseMarkdownToAnnotatedString(message.text, linkColor = colors.unreadFg)
+            }
+            @Suppress("DEPRECATION")
+            ClickableText(
+                text = formattedText,
+                style = MaterialTheme.typography.bodyMedium.copy(color = textColor),
+                onClick = { offset ->
+                    formattedText.getStringAnnotations(tag = "URL", start = offset, end = offset)
+                        .firstOrNull()?.let { ann ->
+                            onOpenUrl(ann.item)
+                        }
+                }
             )
 
             // Paywall / unsafe link fallback -> Open in browser button
@@ -472,40 +496,42 @@ private fun ChatBubbleItem(
                 }
             }
 
-            // Verified url_citation chips
+            // Verified clickable links (url_citation, google_search, Europe PMC, creator links)
             if (message.citations.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     message.citations.forEach { cite ->
                         Surface(
                             onClick = { onOpenUrl(cite.url) },
                             shape = RoundedCornerShape(10.dp),
-                            color = colors.surfaceRecessed
+                            color = colors.surfaceRecessed,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Link,
                                     contentDescription = null,
                                     tint = colors.inkSecondary,
-                                    modifier = Modifier.size(13.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                                 Text(
                                     text = cite.title,
                                     fontFamily = SavyorSansFamily,
-                                    fontSize = 11.5.sp,
-                                    color = colors.inkSecondary,
-                                    maxLines = 1,
+                                    fontSize = 12.5.sp,
+                                    color = colors.inkPrimary,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.widthIn(max = 180.dp)
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
+                                    contentDescription = null,
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(14.dp)
                                 )
                             }
                         }
@@ -620,7 +646,7 @@ private fun ChatBubbleItem(
                                     modifier = Modifier.weight(1f)
                                 )
                                 Icon(
-                                    imageVector = Icons.Outlined.OpenInNew,
+                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
                                     contentDescription = null,
                                     tint = colors.inkMuted,
                                     modifier = Modifier.size(14.dp)
@@ -667,6 +693,109 @@ private fun ChatBubbleItem(
                 }
             }
         }
+    }
+}
+
+private val INLINE_TOKEN_REGEX = Regex(
+    """\[([^\]]+)]\((https?://[^)\s]+)\)|(https?://[^\s)\]>,"'`]+)|\*\*(.+?)\*\*|__(.+?)__|`([^`]+)`|\*([^\s*][^*]*?)\*""",
+    RegexOption.IGNORE_CASE
+)
+private val HEADING_PREFIX_REGEX = Regex("""^\s{0,3}#{1,6}\s+""")
+private val BULLET_PREFIX_REGEX = Regex("""^(\s*)[-*]\s+""")
+
+private fun parseMarkdownToAnnotatedString(
+    rawText: String,
+    linkColor: Color
+): AnnotatedString = buildAnnotatedString {
+    val lines = rawText.trimEnd().lines()
+    lines.forEachIndexed { index, rawLine ->
+        val isHeading = HEADING_PREFIX_REGEX.containsMatchIn(rawLine)
+        val normalizedLine = rawLine
+            .replace(HEADING_PREFIX_REGEX, "")
+            .replace(BULLET_PREFIX_REGEX, "$1•  ")
+
+        if (isHeading) {
+            pushStyle(SpanStyle(fontWeight = FontWeight.SemiBold))
+        }
+        appendInlineMarkdownLine(this, normalizedLine, linkColor)
+        if (isHeading) {
+            pop()
+        }
+        if (index < lines.lastIndex) {
+            append("\n")
+        }
+    }
+}
+
+private fun appendInlineMarkdownLine(
+    builder: AnnotatedString.Builder,
+    line: String,
+    linkColor: Color
+) {
+    var cursor = 0
+    INLINE_TOKEN_REGEX.findAll(line).forEach { match ->
+        if (match.range.first > cursor) {
+            builder.append(line.substring(cursor, match.range.first))
+        }
+        val linkLabel = match.groups[1]?.value
+        val linkUrl = match.groups[2]?.value
+        val bareUrl = match.groups[3]?.value
+        val boldAsterisk = match.groups[4]?.value
+        val boldUnderscore = match.groups[5]?.value
+        val inlineCode = match.groups[6]?.value
+        val italicText = match.groups[7]?.value
+
+        when {
+            linkLabel != null && linkUrl != null -> {
+                builder.pushStringAnnotation(tag = "URL", annotation = linkUrl)
+                builder.withStyle(
+                    SpanStyle(
+                        color = linkColor,
+                        fontWeight = FontWeight.Medium,
+                        textDecoration = TextDecoration.Underline
+                    )
+                ) {
+                    append(linkLabel)
+                }
+                builder.pop()
+            }
+            bareUrl != null -> {
+                builder.pushStringAnnotation(tag = "URL", annotation = bareUrl)
+                builder.withStyle(
+                    SpanStyle(
+                        color = linkColor,
+                        textDecoration = TextDecoration.Underline
+                    )
+                ) {
+                    append(bareUrl)
+                }
+                builder.pop()
+            }
+            boldAsterisk != null || boldUnderscore != null -> {
+                builder.withStyle(SpanStyle(fontWeight = FontWeight.SemiBold)) {
+                    append(boldAsterisk ?: boldUnderscore.orEmpty())
+                }
+            }
+            inlineCode != null -> {
+                builder.withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Medium
+                    )
+                ) {
+                    append(inlineCode)
+                }
+            }
+            italicText != null -> {
+                builder.withStyle(SpanStyle(fontStyle = FontStyle.Italic)) {
+                    append(italicText)
+                }
+            }
+        }
+        cursor = match.range.last + 1
+    }
+    if (cursor < line.length) {
+        builder.append(line.substring(cursor))
     }
 }
 

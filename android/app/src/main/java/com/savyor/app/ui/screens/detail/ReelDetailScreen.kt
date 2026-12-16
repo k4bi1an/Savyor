@@ -4,13 +4,18 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.media.Ringtone
+import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
+import android.view.WindowManager
 import android.widget.Toast
 import androidx.compose.animation.*
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -24,6 +29,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
@@ -73,6 +79,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.LineHeightStyle
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -83,6 +91,8 @@ import coil.request.ImageRequest
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.savyor.app.data.local.entity.ReelEntity
+import com.savyor.app.data.remote.ErrorFixHint
+import com.savyor.app.data.remote.ErrorMessageMapper
 import com.savyor.app.data.remote.KeyMomentWithImage
 import com.savyor.app.data.remote.PlatformUrlParser
 import com.savyor.app.data.remote.SourcePlatform
@@ -109,6 +119,10 @@ private data class LightboxFrame(
 fun ReelDetailScreen(
     viewModel: ReelDetailViewModel,
     onNavigateBack: () -> Unit,
+    onNavigateToSettings: () -> Unit = {},
+    onFilterByCreator: (String) -> Unit = {},
+    onFilterByTag: (String) -> Unit = {},
+    onNavigateToRelatedReel: (String) -> Unit = {},
     injectedChatViewModel: InNoteChatViewModel? = null
 ) {
     val context = LocalContext.current
@@ -118,6 +132,8 @@ fun ReelDetailScreen(
     val reel by viewModel.reel.collectAsState()
     val categories by viewModel.categories.collectAsState()
     val showUseWhenCues by viewModel.showUseWhenCues.collectAsState()
+    val checkedItems by viewModel.checkedItems.collectAsState()
+    val relatedReels by viewModel.relatedReels.collectAsState()
 
     LaunchedEffect(Unit) {
         viewModel.refreshPreferences()
@@ -131,6 +147,61 @@ fun ReelDetailScreen(
     var showAssistantSheet by remember { mutableStateOf(false) }
     var viewingFrameIndex by remember { mutableStateOf<Int?>(null) }
     var isEditingMyNote by remember { mutableStateOf(false) }
+    var showFocusMode by remember { mutableStateOf(false) }
+
+    // Inbuilt step timer state (persists across Notes & Focus Mode)
+    val timerScopeKey = reel?.shortcode
+    var activeTimerKey by remember(timerScopeKey) { mutableStateOf<String?>(null) }
+    var activeTimerLabel by remember(timerScopeKey) { mutableStateOf("") }
+    var activeTimerRemainingSec by remember(timerScopeKey) { mutableIntStateOf(0) }
+    var activeTimerRunning by remember(timerScopeKey) { mutableStateOf(false) }
+    var isAlarmPlaying by remember(timerScopeKey) { mutableStateOf(false) }
+    var activeRingtone by remember(timerScopeKey) { mutableStateOf<Ringtone?>(null) }
+
+    fun stopTimerAlarm() {
+        runCatching { activeRingtone?.stop() }
+        activeRingtone = null
+        isAlarmPlaying = false
+    }
+
+    fun startStepTimer(key: String, label: String, seconds: Int) {
+        stopTimerAlarm()
+        activeTimerKey = key
+        activeTimerLabel = label
+        activeTimerRemainingSec = seconds
+        activeTimerRunning = true
+    }
+
+    DisposableEffect(timerScopeKey) {
+        onDispose {
+            runCatching { activeRingtone?.stop() }
+            activeRingtone = null
+        }
+    }
+
+    LaunchedEffect(activeTimerRunning, activeTimerKey) {
+        if (activeTimerRunning && activeTimerKey != null) {
+            while (true) {
+                kotlinx.coroutines.delay(1_000L)
+                val prev = activeTimerRemainingSec
+                val next = prev - 1
+                activeTimerRemainingSec = next
+                if (prev > 0 && next <= 0 && !isAlarmPlaying) {
+                    runCatching {
+                        val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                        val rt = RingtoneManager.getRingtone(context, alarmUri)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            rt?.isLooping = true
+                        }
+                        rt?.play()
+                        activeRingtone = rt
+                        isAlarmPlaying = true
+                    }
+                }
+            }
+        }
+    }
 
     if (reel == null) {
         Box(
@@ -459,51 +530,88 @@ fun ReelDetailScreen(
                         }
                         val statusUpper = currentReel.status.trim().uppercase()
 
+                        // Row 1: Full creator username + saved date (never squished by status pills)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             if (handleText.isNotBlank()) {
-                                Text(
-                                    text = handleText,
-                                    fontFamily = SavyorSansFamily,
-                                    fontSize = 12.5.sp,
-                                    color = colors.inkSecondary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f, fill = false)
-                                )
-                                Text(
-                                    text = " · ",
-                                    fontFamily = SavyorSansFamily,
-                                    fontSize = 12.5.sp,
-                                    color = colors.inkMuted
-                                )
-                            }
-
-                            Box {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.surfaceCard,
                                     modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .clickable { showCategoryMenu = true }
-                                        .padding(vertical = 2.dp)
+                                        .weight(1f, fill = false)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onFilterByCreator(handleText.removePrefix("@"))
+                                        }
                                 ) {
                                     Text(
-                                        text = currentReel.category,
+                                        text = handleText,
                                         fontFamily = SavyorSansFamily,
                                         fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = colors.inkSecondary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.inkPrimary,
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                     )
-                                    Icon(
-                                        Icons.Outlined.KeyboardArrowDown,
-                                        contentDescription = "Change Category",
-                                        tint = colors.inkMuted,
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                }
+                                Text(
+                                    text = " · $savedDateText",
+                                    fontFamily = SavyorSansFamily,
+                                    fontSize = 12.5.sp,
+                                    color = colors.inkMuted,
+                                    maxLines = 1
+                                )
+                            } else {
+                                Text(
+                                    text = "Saved $savedDateText",
+                                    fontFamily = SavyorSansFamily,
+                                    fontSize = 12.5.sp,
+                                    color = colors.inkMuted,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        // Row 2: Category pill + Status badge + Quick action pill
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Box {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.surfaceCard,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { showCategoryMenu = true }
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = currentReel.category,
+                                            fontFamily = SavyorSansFamily,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Icon(
+                                            Icons.Outlined.KeyboardArrowDown,
+                                            contentDescription = "Change Category",
+                                            tint = colors.inkMuted,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
                                 }
 
                                 DropdownMenu(
@@ -522,16 +630,6 @@ fun ReelDetailScreen(
                                     }
                                 }
                             }
-
-                            Text(
-                                text = " · $savedDateText",
-                                fontFamily = SavyorSansFamily,
-                                fontSize = 12.5.sp,
-                                color = colors.inkMuted,
-                                maxLines = 1
-                            )
-
-                            Spacer(modifier = Modifier.width(8.dp))
 
                             val density = LocalDensity.current
                             var statusTriggerWidthPx by remember { mutableIntStateOf(0) }
@@ -577,9 +675,153 @@ fun ReelDetailScreen(
                                     }
                                 }
                             }
+
+                            val isFailedReel = currentReel.processingState == "FAILED" ||
+                                currentReel.status.equals("FAILED", ignoreCase = true)
+                            if (!isFailedReel) {
+                                val (quickLabel, quickNextStatus) = when (statusUpper) {
+                                    "UNREAD" -> "Mark Reviewed" to "REVIEWED"
+                                    "REVIEWED" -> "Mark Tried" to "TRIED"
+                                    "TRIED" -> "Mark Unread" to "UNREAD"
+                                    else -> "Mark Reviewed" to "REVIEWED"
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.surfaceCard,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.updateStatus(quickNextStatus)
+                                            Toast.makeText(
+                                                context,
+                                                "Marked as ${quickNextStatus.lowercase().replaceFirstChar { it.uppercase() }}",
+                                                Toast.LENGTH_SHORT
+                                            ).show()
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.CheckCircle,
+                                            contentDescription = quickLabel,
+                                            tint = colors.inkSecondary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        Text(
+                                            text = quickLabel,
+                                            fontFamily = SavyorSansFamily,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = colors.inkSecondary,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(22.dp))
+                    }
+                }
+
+                // Failed Reel Error Banner (when processing failed)
+                val isFailedReel = currentReel.processingState == "FAILED" ||
+                    currentReel.status.equals("FAILED", ignoreCase = true)
+                if (isFailedReel) {
+                    item {
+                        val errorText = currentReel.errorMessage?.takeIf { it.isNotBlank() }
+                            ?: "Processing failed. Tap Retry to re-run analysis."
+                        val mentionsApiKey = ErrorMessageMapper.mapMessage(errorText).fixHint == ErrorFixHint.OPEN_SETTINGS ||
+                            errorText.contains("API key", ignoreCase = true) ||
+                            errorText.contains("Settings", ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = colors.errorBg,
+                            border = androidx.compose.foundation.BorderStroke(1.dp, colors.errorFg.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = SavyorPageMargin)
+                                .padding(bottom = 20.dp)
+                        ) {
+                            Column(modifier = Modifier.padding(16.dp)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = colors.errorFg,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Processing Failed",
+                                        fontFamily = SavyorSansFamily,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 14.sp,
+                                        color = colors.errorFg
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = errorText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Button(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.reanalyzeReel {
+                                                Toast.makeText(context, "Reel queued for retry", Toast.LENGTH_SHORT).show()
+                                                onNavigateBack()
+                                            }
+                                        },
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.errorFg,
+                                            contentColor = Color.White
+                                        ),
+                                        shape = RoundedCornerShape(10.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Retry", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                    if (mentionsApiKey) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                onNavigateToSettings()
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Settings, contentDescription = null, tint = colors.inkPrimary, modifier = Modifier.size(15.dp))
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Open Settings", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.inkPrimary)
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.weight(1f))
+                                    TextButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            showDeleteDialog = true
+                                        }
+                                    ) {
+                                        Text("Delete", fontFamily = SavyorSansFamily, fontSize = 12.5.sp, color = colors.errorFg)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -605,15 +847,55 @@ fun ReelDetailScreen(
                 if (keyTakeaways.isNotEmpty()) {
                     item {
                         Column(modifier = Modifier.padding(horizontal = SavyorPageMargin)) {
-                            Text(
-                                text = "Key takeaways",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.inkMuted
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Key takeaways",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.surfaceCard,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            val joined = keyTakeaways.joinToString("\n") { "• $it" }
+                                            clipboard.setPrimaryClip(ClipData.newPlainText("Key Takeaways", joined))
+                                            Toast.makeText(context, "All takeaways copied", Toast.LENGTH_SHORT).show()
+                                        }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ContentCopy,
+                                            contentDescription = "Copy all takeaways",
+                                            tint = colors.inkMuted,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = "Copy all",
+                                            fontFamily = SavyorSansFamily,
+                                            fontSize = 11.sp,
+                                            color = colors.inkSecondary
+                                        )
+                                    }
+                                }
+                            }
                             Spacer(modifier = Modifier.height(8.dp))
                             keyTakeaways.forEach { takeaway ->
                                 Row(
-                                    modifier = Modifier.padding(vertical = 4.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 5.dp, horizontal = 4.dp),
                                     verticalAlignment = Alignment.Top
                                 ) {
                                     Box(
@@ -626,7 +908,8 @@ fun ReelDetailScreen(
                                     Text(
                                         text = takeaway,
                                         style = MaterialTheme.typography.bodyLarge,
-                                        color = colors.inkPrimary
+                                        color = colors.inkPrimary,
+                                        modifier = Modifier.weight(1f)
                                     )
                                 }
                             }
@@ -712,6 +995,11 @@ fun ReelDetailScreen(
                         structuredContent = structuredContent,
                         caveats = caveats,
                         showUseWhenCues = showUseWhenCues,
+                        checkedItems = checkedItems,
+                        onToggleChecked = { key -> viewModel.toggleCheckedItem(key) },
+                        onStartFocusMode = { showFocusMode = true },
+                        activeTimerKey = activeTimerKey,
+                        onStartStepTimer = { key, label, sec -> startStepTimer(key, label, sec) },
                         isEditingMyNote = isEditingMyNote,
                         myNoteDraft = myNoteDraft,
                         onStartEditingMyNote = {
@@ -731,18 +1019,90 @@ fun ReelDetailScreen(
                     }
                 }
 
-                // 7. Visual Memory Cue at the very bottom of notes
-                if (currentReel.visualMemory.isNotBlank()) {
+                // 7. Related Reels at the bottom of notes (Visual memory cue stays indexed in DB/FTS without cluttering UI)
+                if (relatedReels.isNotEmpty()) {
                     item {
-                        VisualMemoryCueSection(visualMemory = currentReel.visualMemory)
-                        Spacer(modifier = Modifier.height(36.dp))
+                        Column(modifier = Modifier.padding(bottom = 32.dp)) {
+                            Text(
+                                text = "Related reels",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                                modifier = Modifier.padding(horizontal = SavyorPageMargin)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = SavyorPageMargin),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(relatedReels, key = { it.shortcode }) { related ->
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = colors.surfaceCard,
+                                        modifier = Modifier
+                                            .width(196.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                            .savyorCardBorder(RoundedCornerShape(14.dp))
+                                            .clickable { onNavigateToRelatedReel(related.shortcode) }
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Text(
+                                                text = related.title.ifBlank { related.category },
+                                                style = MaterialTheme.typography.titleMedium,
+                                                color = colors.inkPrimary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            val relHandle = related.creatorUsername.ifBlank { related.creator }.trim().removePrefix("@")
+                                            Text(
+                                                text = buildString {
+                                                    if (relHandle.isNotBlank()) {
+                                                        append("@$relHandle · ")
+                                                    }
+                                                    append(related.category)
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.inkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                } else {
+                } else if (currentReel.visualMemory.isBlank()) {
                     item {
                         Spacer(modifier = Modifier.height(12.dp))
                     }
                 }
             }
+        }
+
+        // Floating Active Step Timer Pill (opposite Ask button; counts into negative when expired)
+        AnimatedVisibility(
+            visible = activeTimerKey != null && !isEditingMyNote,
+            enter = fadeIn(tween(180)) + scaleIn(initialScale = 0.92f),
+            exit = fadeOut(tween(140)) + scaleOut(targetScale = 0.92f),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .padding(start = SavyorPageMargin, bottom = 18.dp)
+        ) {
+            ActiveStepTimerPill(
+                label = activeTimerLabel,
+                remainingSec = activeTimerRemainingSec,
+                isRunning = activeTimerRunning,
+                isAlarmPlaying = isAlarmPlaying,
+                onTogglePause = { activeTimerRunning = !activeTimerRunning },
+                onStopAlarm = { stopTimerAlarm() },
+                onDismiss = {
+                    stopTimerAlarm()
+                    activeTimerRunning = false
+                    activeTimerKey = null
+                }
+            )
         }
 
         // Quiet Matte "Ask" pill button (scoped strictly to the open note)
@@ -874,6 +1234,34 @@ fun ReelDetailScreen(
             frames = allFrames,
             initialIndex = initialIndex,
             onDismiss = { viewingFrameIndex = null }
+        )
+    }
+
+    if (showFocusMode && structuredContent != null) {
+        FocusModeDialog(
+            title = currentReel.title.ifBlank { currentReel.category },
+            content = structuredContent,
+            checkedItems = checkedItems,
+            onToggleChecked = { key -> viewModel.toggleCheckedItem(key) },
+            activeTimerKey = activeTimerKey,
+            activeTimerLabel = activeTimerLabel,
+            activeTimerRemainingSec = activeTimerRemainingSec,
+            activeTimerRunning = activeTimerRunning,
+            isAlarmPlaying = isAlarmPlaying,
+            onStartStepTimer = { key, label, sec -> startStepTimer(key, label, sec) },
+            onToggleTimerPause = { activeTimerRunning = !activeTimerRunning },
+            onStopAlarm = { stopTimerAlarm() },
+            onDismissTimer = {
+                stopTimerAlarm()
+                activeTimerRunning = false
+                activeTimerKey = null
+            },
+            onMarkTried = {
+                viewModel.updateStatus("TRIED")
+                showFocusMode = false
+                Toast.makeText(context, "Marked as Tried", Toast.LENGTH_SHORT).show()
+            },
+            onDismiss = { showFocusMode = false }
         )
     }
 
@@ -1223,6 +1611,11 @@ private fun NotesBodyContent(
     structuredContent: StructuredContent?,
     caveats: List<String>,
     showUseWhenCues: Boolean,
+    checkedItems: Set<String>,
+    onToggleChecked: (String) -> Unit,
+    onStartFocusMode: () -> Unit,
+    activeTimerKey: String? = null,
+    onStartStepTimer: (key: String, label: String, seconds: Int) -> Unit = { _, _, _ -> },
     isEditingMyNote: Boolean,
     myNoteDraft: String,
     onStartEditingMyNote: () -> Unit,
@@ -1233,45 +1626,15 @@ private fun NotesBodyContent(
     Column(modifier = Modifier.padding(horizontal = SavyorPageMargin)) {
         // Structured Note Template
         structuredContent?.let { content ->
-            StructuredContentView(content)
-            Spacer(modifier = Modifier.height(22.dp))
-        }
-
-        // Plain "Good to know" with thin neutral left rule (replaces tinted amber box)
-        if (caveats.isNotEmpty()) {
-            Text(
-                text = "Good to know",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.inkMuted
+            StructuredContentView(
+                content = content,
+                checkedItems = checkedItems,
+                onToggleChecked = onToggleChecked,
+                onStartFocusMode = onStartFocusMode,
+                activeTimerKey = activeTimerKey,
+                onStartStepTimer = onStartStepTimer
             )
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(2.dp)
-                        .fillMaxHeight()
-                        .clip(RoundedCornerShape(1.dp))
-                        .background(colors.inkMuted.copy(alpha = 0.45f))
-                )
-                Spacer(modifier = Modifier.width(12.dp))
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    caveats.forEach { caveat ->
-                        Text(
-                            text = caveat,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.inkSecondary
-                        )
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(20.dp))
+            Spacer(modifier = Modifier.height(22.dp))
         }
 
         // Optional quick context cue (hidden by default unless enabled in Settings)
@@ -1310,32 +1673,6 @@ private fun NotesBodyContent(
             onStartEditing = onStartEditingMyNote,
             onDraftChange = onDraftChange
         )
-    }
-}
-
-@Composable
-private fun VisualMemoryCueSection(visualMemory: String) {
-    val colors = LocalSavyorColors.current
-    Surface(
-        shape = RoundedCornerShape(SavyorCardRadius),
-        color = colors.surfaceCard,
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = SavyorPageMargin)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = "Visual memory cue",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.inkMuted
-            )
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = visualMemory,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkSecondary
-            )
-        }
     }
 }
 
@@ -1748,18 +2085,77 @@ private fun humanNoteTypeTitle(raw: String): String {
 }
 
 @Composable
-fun StructuredContentView(content: StructuredContent) {
+fun StructuredContentView(
+    content: StructuredContent,
+    checkedItems: Set<String> = emptySet(),
+    onToggleChecked: (String) -> Unit = {},
+    onStartFocusMode: (() -> Unit)? = null,
+    activeTimerKey: String? = null,
+    onStartStepTimer: (key: String, label: String, seconds: Int) -> Unit = { _, _, _ -> }
+) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val colors = LocalSavyorColors.current
 
+    val hasFocusSteps = !content.steps.isNullOrEmpty() ||
+        !content.ingredients.isNullOrEmpty() ||
+        !content.exercises.isNullOrEmpty() ||
+        !content.items.isNullOrEmpty() ||
+        !content.commands.isNullOrEmpty()
+
     Column {
-        Text(
-            text = humanNoteTypeTitle(content.noteType),
-            style = MaterialTheme.typography.labelSmall,
-            color = colors.inkMuted
-        )
-        Spacer(modifier = Modifier.height(10.dp))
+        if (hasFocusSteps && onStartFocusMode != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = humanNoteTypeTitle(content.noteType),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted
+                )
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.ctaBg,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onStartFocusMode()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PlayArrow,
+                            contentDescription = null,
+                            tint = colors.ctaFg,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Focus Mode",
+                            fontFamily = SavyorSansFamily,
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.ctaFg
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = humanNoteTypeTitle(content.noteType),
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.inkMuted
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+        }
 
         if (!content.prerequisites.isNullOrEmpty()) {
             Text("Prerequisites", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = colors.inkPrimary)
@@ -1780,17 +2176,28 @@ fun StructuredContentView(content: StructuredContent) {
             Text("Ingredients", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = colors.inkPrimary)
             Spacer(modifier = Modifier.height(6.dp))
             content.ingredients.forEachIndexed { idx, ing ->
+                val checkKey = "ing:$idx"
+                val isChecked = checkKey in checkedItems
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleChecked(checkKey)
+                        }
                         .padding(vertical = 8.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    CheckableItemBox(checked = isChecked)
+                    Spacer(modifier = Modifier.width(10.dp))
                     Text(
                         text = ing.item,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = colors.inkPrimary,
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None
+                        ),
+                        color = if (isChecked) colors.inkMuted else colors.inkPrimary,
                         modifier = Modifier.weight(1f).padding(end = 12.dp)
                     )
                     if (ing.quantity.isNotBlank()) {
@@ -1799,7 +2206,7 @@ fun StructuredContentView(content: StructuredContent) {
                             fontFamily = SavyorSansFamily,
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
-                            color = colors.inkSecondary
+                            color = if (isChecked) colors.inkMuted else colors.inkSecondary
                         )
                     }
                 }
@@ -1814,11 +2221,67 @@ fun StructuredContentView(content: StructuredContent) {
             Text("Steps", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = colors.inkPrimary)
             Spacer(modifier = Modifier.height(8.dp))
             content.steps.forEach { step ->
-                NumberedListItem(
-                    number = step.stepNumber,
-                    text = stripLeadingListPrefix(step.instruction),
-                    verticalPadding = 6.dp
-                )
+                val checkKey = "step:${step.stepNumber}"
+                val isChecked = checkKey in checkedItems
+                val waitSec = remember(step.instruction) { StepTimerParser.extractWaitSeconds(step.instruction) }
+                val isTimerActiveForStep = activeTimerKey == checkKey
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleChecked(checkKey)
+                        }
+                        .padding(vertical = 6.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.padding(top = 2.dp)) {
+                        CheckableItemBox(checked = isChecked)
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "${step.stepNumber}. ${stripLeadingListPrefix(step.instruction)}",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None
+                        ),
+                        color = if (isChecked) colors.inkMuted else colors.inkPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (waitSec != null) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (isTimerActiveForStep) colors.ctaBg else colors.surfaceCard,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onStartStepTimer(checkKey, "Step ${step.stepNumber}", waitSec)
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Timer,
+                                    contentDescription = "Start ${StepTimerParser.formatCompactDurationBadge(waitSec)} timer",
+                                    tint = if (isTimerActiveForStep) colors.ctaFg else colors.inkPrimary,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = StepTimerParser.formatCompactDurationBadge(waitSec),
+                                    fontFamily = SavyorMonoFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isTimerActiveForStep) colors.ctaFg else colors.inkPrimary
+                                )
+                            }
+                        }
+                    }
+                }
             }
             Spacer(modifier = Modifier.height(18.dp))
         }
@@ -1827,11 +2290,32 @@ fun StructuredContentView(content: StructuredContent) {
             Text("Exercises", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = colors.inkPrimary)
             Spacer(modifier = Modifier.height(8.dp))
             content.exercises.forEachIndexed { idx, exercise ->
-                NumberedListItem(
-                    number = idx + 1,
-                    text = stripLeadingListPrefix(exercise),
-                    verticalPadding = 5.dp
-                )
+                val checkKey = "ex:$idx"
+                val isChecked = checkKey in checkedItems
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleChecked(checkKey)
+                        }
+                        .padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.padding(top = 2.dp)) {
+                        CheckableItemBox(checked = isChecked)
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "${idx + 1}. ${stripLeadingListPrefix(exercise)}",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None
+                        ),
+                        color = if (isChecked) colors.inkMuted else colors.inkPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(18.dp))
         }
@@ -1839,7 +2323,9 @@ fun StructuredContentView(content: StructuredContent) {
         if (!content.commands.isNullOrEmpty()) {
             Text("Commands", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium, fontSize = 14.sp, color = colors.inkPrimary)
             Spacer(modifier = Modifier.height(6.dp))
-            content.commands.forEach { cmd ->
+            content.commands.forEachIndexed { idx, cmd ->
+                val checkKey = "cmd:$idx"
+                val isChecked = checkKey in checkedItems
                 Surface(
                     color = Color(0xFF17171B),
                     shape = RoundedCornerShape(12.dp),
@@ -1852,12 +2338,23 @@ fun StructuredContentView(content: StructuredContent) {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(end = 10.dp)
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleChecked(checkKey)
+                                }
+                        ) {
+                            CheckableItemBox(checked = isChecked, onDarkSurface = true)
+                        }
                         Text(
                             text = cmd,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 12.5.sp,
                             lineHeight = 19.sp,
-                            color = Color(0xFF4CC99B),
+                            textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None,
+                            color = if (isChecked) Color(0xFF8A9490) else Color(0xFF4CC99B),
                             modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
                         IconButton(
@@ -1917,11 +2414,66 @@ fun StructuredContentView(content: StructuredContent) {
 
         if (!content.items.isNullOrEmpty()) {
             content.items.forEachIndexed { idx, item ->
-                NumberedListItem(
-                    number = idx + 1,
-                    text = stripLeadingListPrefix(item),
-                    verticalPadding = 5.dp
-                )
+                val checkKey = "item:$idx"
+                val isChecked = checkKey in checkedItems
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            onToggleChecked(checkKey)
+                        }
+                        .padding(vertical = 5.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Box(modifier = Modifier.padding(top = 2.dp)) {
+                        CheckableItemBox(checked = isChecked)
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "${idx + 1}. ${stripLeadingListPrefix(item)}",
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                            textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None
+                        ),
+                        color = if (isChecked) colors.inkMuted else colors.inkPrimary,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        if (!content.commentInsights.isNullOrEmpty()) {
+            Spacer(modifier = Modifier.height(16.dp))
+            Text(
+                text = "Community alternatives & tips",
+                fontFamily = SavyorSansFamily,
+                fontWeight = FontWeight.Medium,
+                fontSize = 14.sp,
+                color = colors.inkPrimary
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                content.commentInsights.forEach { insight ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .padding(top = 9.dp, end = 10.dp)
+                                .size(4.5.dp)
+                                .clip(CircleShape)
+                                .background(colors.inkMuted)
+                        )
+                        Text(
+                            text = insight,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = colors.inkSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
             }
         }
 
@@ -2511,5 +3063,423 @@ private fun openInSourceApp(context: Context, platform: SourcePlatform, url: Str
         context.startActivity(Intent.createChooser(Intent(Intent.ACTION_VIEW, uri), "Open video in"))
     } catch (_: Exception) {
         Toast.makeText(context, "No app available to open link", Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+private fun CheckableItemBox(
+    checked: Boolean,
+    onDarkSurface: Boolean = false
+) {
+    val colors = LocalSavyorColors.current
+    val borderColor = when {
+        checked -> if (onDarkSurface) Color(0xFF4CC99B) else colors.ctaBg
+        onDarkSurface -> Color(0xFF71717A)
+        else -> colors.inkMuted.copy(alpha = 0.6f)
+    }
+    val fillColor = when {
+        checked -> if (onDarkSurface) Color(0xFF4CC99B) else colors.ctaBg
+        else -> Color.Transparent
+    }
+    val checkTint = if (onDarkSurface) Color(0xFF0D0D0F) else colors.ctaFg
+    Box(
+        modifier = Modifier
+            .size(18.dp)
+            .clip(RoundedCornerShape(5.dp))
+            .background(fillColor)
+            .border(1.5.dp, borderColor, RoundedCornerShape(5.dp)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (checked) {
+            Icon(
+                imageVector = Icons.Outlined.Check,
+                contentDescription = "Checked",
+                tint = checkTint,
+                modifier = Modifier.size(13.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveStepTimerPill(
+    label: String,
+    remainingSec: Int,
+    isRunning: Boolean,
+    isAlarmPlaying: Boolean,
+    onTogglePause: () -> Unit,
+    onStopAlarm: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = LocalSavyorColors.current
+    val isExpired = remainingSec <= 0
+    val bg = if (isExpired) colors.errorBg else colors.surfaceElevated
+    val fg = if (isExpired) colors.errorFg else colors.inkPrimary
+    val border = if (isExpired) colors.errorFg.copy(alpha = 0.45f) else colors.borderSubtle
+
+    Surface(
+        shape = RoundedCornerShape(22.dp),
+        color = bg,
+        shadowElevation = 6.dp,
+        border = BorderStroke(1.dp, border),
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (isAlarmPlaying) Icons.Outlined.NotificationsActive else Icons.Outlined.Timer,
+                contentDescription = "Step Timer",
+                tint = fg,
+                modifier = Modifier.size(16.dp)
+            )
+            Column {
+                Text(
+                    text = StepTimerParser.formatCountdown(remainingSec),
+                    fontFamily = SavyorMonoFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    color = fg
+                )
+                if (label.isNotBlank()) {
+                    Text(
+                        text = if (isExpired) "$label · Time's up" else label,
+                        fontFamily = SavyorSansFamily,
+                        fontSize = 10.5.sp,
+                        color = if (isExpired) fg else colors.inkMuted,
+                        maxLines = 1
+                    )
+                }
+            }
+            if (isAlarmPlaying) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.errorFg,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .clickable(onClick = onStopAlarm)
+                ) {
+                    Text(
+                        text = "Stop",
+                        fontFamily = SavyorSansFamily,
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = Color.White,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            } else {
+                IconButton(onClick = onTogglePause, modifier = Modifier.size(28.dp)) {
+                    Icon(
+                        imageVector = if (isRunning) Icons.Outlined.Pause else Icons.Outlined.PlayArrow,
+                        contentDescription = if (isRunning) "Pause timer" else "Resume timer",
+                        tint = fg,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            IconButton(onClick = onDismiss, modifier = Modifier.size(26.dp)) {
+                Icon(
+                    imageVector = Icons.Outlined.Close,
+                    contentDescription = "Dismiss timer",
+                    tint = colors.inkMuted,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+        }
+    }
+}
+
+private data class FocusStepItem(
+    val key: String,
+    val sectionLabel: String,
+    val text: String,
+    val secondaryText: String = "",
+    val waitSeconds: Int? = null
+)
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FocusModeDialog(
+    title: String,
+    content: StructuredContent,
+    checkedItems: Set<String>,
+    onToggleChecked: (String) -> Unit,
+    activeTimerKey: String? = null,
+    activeTimerLabel: String = "",
+    activeTimerRemainingSec: Int = 0,
+    activeTimerRunning: Boolean = false,
+    isAlarmPlaying: Boolean = false,
+    onStartStepTimer: (String, String, Int) -> Unit = { _, _, _ -> },
+    onToggleTimerPause: () -> Unit = {},
+    onStopAlarm: () -> Unit = {},
+    onDismissTimer: () -> Unit = {},
+    onMarkTried: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val colors = LocalSavyorColors.current
+    val scope = rememberCoroutineScope()
+
+    val focusSteps = remember(content) {
+        buildList {
+            content.ingredients?.forEachIndexed { idx, ing ->
+                add(FocusStepItem("ing:$idx", "INGREDIENT", ing.item, ing.quantity))
+            }
+            content.steps?.forEach { step ->
+                val clean = stripLeadingListPrefix(step.instruction)
+                add(
+                    FocusStepItem(
+                        key = "step:${step.stepNumber}",
+                        sectionLabel = "STEP ${step.stepNumber}",
+                        text = clean,
+                        waitSeconds = StepTimerParser.extractWaitSeconds(step.instruction)
+                    )
+                )
+            }
+            content.exercises?.forEachIndexed { idx, ex ->
+                add(FocusStepItem("ex:$idx", "EXERCISE ${idx + 1}", stripLeadingListPrefix(ex)))
+            }
+            content.commands?.forEachIndexed { idx, cmd ->
+                add(FocusStepItem("cmd:$idx", "COMMAND ${idx + 1}", cmd))
+            }
+            content.items?.forEachIndexed { idx, item ->
+                add(FocusStepItem("item:$idx", "ITEM ${idx + 1}", stripLeadingListPrefix(item)))
+            }
+        }
+    }
+
+    if (focusSteps.isEmpty()) {
+        onDismiss()
+        return
+    }
+
+    val pagerState = rememberPagerState(pageCount = { focusSteps.size })
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        val dialogWindow = (androidx.compose.ui.platform.LocalView.current.parent as? DialogWindowProvider)?.window
+        DisposableEffect(dialogWindow) {
+            dialogWindow?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            onDispose {
+                dialogWindow?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.bgCanvas)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "FOCUS MODE · SCREEN ON",
+                        fontFamily = SavyorMonoFamily,
+                        fontSize = 10.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.inkMuted,
+                        letterSpacing = 0.8.sp
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Outlined.Close, contentDescription = "Exit Focus Mode", tint = colors.inkPrimary)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            LinearProgressIndicator(
+                progress = { (pagerState.currentPage + 1).toFloat() / focusSteps.size.toFloat() },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(4.dp)
+                    .clip(CircleShape),
+                color = colors.ctaBg,
+                trackColor = colors.surfaceRecessed
+            )
+
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) { page ->
+                val step = focusSteps[page]
+                val isChecked = step.key in checkedItems
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 8.dp),
+                    verticalArrangement = Arrangement.Center,
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    Text(
+                        text = "${step.sectionLabel} · ${page + 1} / ${focusSteps.size}",
+                        fontFamily = SavyorMonoFamily,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.inkMuted,
+                        letterSpacing = 1.sp
+                    )
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = step.text,
+                        fontFamily = SavyorSansFamily,
+                        fontSize = 24.sp,
+                        lineHeight = 32.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        textDecoration = if (isChecked) TextDecoration.LineThrough else TextDecoration.None,
+                        color = if (isChecked) colors.inkMuted else colors.inkPrimary
+                    )
+                    if (step.secondaryText.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = step.secondaryText,
+                            fontFamily = SavyorMonoFamily,
+                            fontSize = 16.sp,
+                            color = colors.inkSecondary
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(26.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isChecked) colors.triedBg else colors.surfaceCard,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { onToggleChecked(step.key) }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CheckableItemBox(checked = isChecked)
+                                Text(
+                                    text = if (isChecked) "Done" else "Mark step done",
+                                    fontFamily = SavyorSansFamily,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isChecked) colors.triedFg else colors.inkPrimary
+                                )
+                            }
+                        }
+
+                        if (step.waitSeconds != null) {
+                            val isActive = activeTimerKey == step.key
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (isActive) colors.ctaBg else colors.surfaceCard,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable {
+                                        onStartStepTimer(step.key, step.sectionLabel, step.waitSeconds)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Timer,
+                                        contentDescription = "Start step timer",
+                                        tint = if (isActive) colors.ctaFg else colors.inkPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "Start ${StepTimerParser.formatCompactDurationBadge(step.waitSeconds)}",
+                                        fontFamily = SavyorSansFamily,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = if (isActive) colors.ctaFg else colors.inkPrimary
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (activeTimerKey != null) {
+                ActiveStepTimerPill(
+                    label = activeTimerLabel,
+                    remainingSec = activeTimerRemainingSec,
+                    isRunning = activeTimerRunning,
+                    isAlarmPlaying = isAlarmPlaying,
+                    onTogglePause = onToggleTimerPause,
+                    onStopAlarm = onStopAlarm,
+                    onDismiss = onDismissTimer,
+                    modifier = Modifier.padding(bottom = 12.dp)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            if (pagerState.currentPage > 0) {
+                                pagerState.animateScrollToPage(pagerState.currentPage - 1)
+                            }
+                        }
+                    },
+                    enabled = pagerState.currentPage > 0,
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("Previous", fontFamily = SavyorSansFamily)
+                }
+
+                if (pagerState.currentPage < focusSteps.lastIndex) {
+                    Button(
+                        onClick = {
+                            scope.launch {
+                                pagerState.animateScrollToPage(pagerState.currentPage + 1)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.ctaBg, contentColor = colors.ctaFg),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Text("Next Step", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
+                    }
+                } else {
+                    Button(
+                        onClick = onMarkTried,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.ctaBg, contentColor = colors.ctaFg),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(Icons.Outlined.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Mark Tried", fontFamily = SavyorSansFamily, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+        }
     }
 }

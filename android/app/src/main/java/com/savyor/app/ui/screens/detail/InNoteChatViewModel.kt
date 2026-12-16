@@ -261,11 +261,26 @@ class InNoteChatViewModel(
         val target = _messages.value.firstOrNull { it.id == messageId && it.role == ChatRole.ASSISTANT }
             ?: return
         val appendContent = buildString {
-            append(target.text.trim())
+            append(InNoteAssistantClient.stripMarkdownForPlainNote(target.text))
+            if (target.citations.isNotEmpty()) {
+                val baseText = InNoteAssistantClient.stripMarkdownForPlainNote(target.text)
+                target.citations.forEach { cite ->
+                    if (!baseText.contains(cite.url, ignoreCase = true)) {
+                        appendLine()
+                        append("• ${cite.title}: ${cite.url}")
+                    }
+                }
+            }
             if (target.githubRepos.isNotEmpty()) {
                 target.githubRepos.forEach { repo ->
                     appendLine()
-                    append("- ${repo.fullName}: ${repo.htmlUrl}")
+                    append("• ${repo.fullName}: ${repo.htmlUrl}")
+                }
+            }
+            if (target.searchChips.isNotEmpty()) {
+                target.searchChips.forEach { query ->
+                    appendLine()
+                    append("• Search: $query")
                 }
             }
         }.trim()

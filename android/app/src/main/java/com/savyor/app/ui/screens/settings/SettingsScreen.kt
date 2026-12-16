@@ -1,12 +1,16 @@
 package com.savyor.app.ui.screens.settings
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -37,11 +41,14 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.savyor.app.BuildConfig
 import com.savyor.app.data.local.EncryptedSettingsManager
 import com.savyor.app.data.local.QuotaTracker
+import com.savyor.app.data.local.ReminderPreferences
+import kotlinx.coroutines.launch
 import com.savyor.app.data.remote.GeminiModelOption
 import com.savyor.app.ui.components.BulkImportSheet
 import com.savyor.app.ui.theme.*
@@ -70,6 +77,12 @@ fun SettingsScreen(
     val shareAnonymousDiagnostics by viewModel.shareAnonymousDiagnostics.collectAsState()
     val reminderDelayHours by viewModel.reminderDelayHours.collectAsState()
     val reminderDisplayLabel by viewModel.reminderDisplayLabel.collectAsState()
+    val reminderEnabled by viewModel.reminderEnabled.collectAsState()
+    val reminderIntervalHours by viewModel.reminderIntervalHours.collectAsState()
+    val reminderPreferredHour by viewModel.reminderPreferredHour.collectAsState()
+    val reminderIncludeStarredOnly by viewModel.reminderIncludeStarredOnly.collectAsState()
+    val reminderQuietHoursEnabled by viewModel.reminderQuietHoursEnabled.collectAsState()
+    val isSendingTestReminder by viewModel.isSendingTestReminder.collectAsState()
     val bufferedDiagnosticsCount by viewModel.bufferedDiagnosticsCount.collectAsState()
     val quotaSnapshot by viewModel.quotaSnapshot.collectAsState()
     val ytDlpVersion by viewModel.ytDlpVersion.collectAsState()
@@ -86,6 +99,10 @@ fun SettingsScreen(
     val isExportingVideos by viewModel.isExportingVideos.collectAsState()
     val videoExportProgressText by viewModel.videoExportProgressText.collectAsState()
     val lastBackupMs by viewModel.lastBackupMs.collectAsState()
+    val autoBackupEnabled by viewModel.autoBackupEnabled.collectAsState()
+    val autoBackupTreeUri by viewModel.autoBackupTreeUri.collectAsState()
+    val lastAutoBackupMs by viewModel.lastAutoBackupMs.collectAsState()
+    val trashedReels by viewModel.trashedReels.collectAsState()
     val themeMode by viewModel.themeMode.collectAsState()
     val geminiModel by viewModel.geminiModel.collectAsState()
     val availableAppUpdate by viewModel.availableAppUpdate.collectAsState()
@@ -95,6 +112,30 @@ fun SettingsScreen(
     val discoveredImportItems by viewModel.discoveredImportItems.collectAsState()
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
+    var pendingNotificationAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            pendingNotificationAction?.invoke()
+        } else {
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar("Notification permission is required for reminders")
+            }
+        }
+        pendingNotificationAction = null
+    }
+    fun runWithNotificationPermission(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingNotificationAction = action
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            action()
+        }
+    }
     var showApiKeyDialog by remember { mutableStateOf(false) }
     var showModelSheet by remember { mutableStateOf(false) }
     var showAppUpdateDialog by remember { mutableStateOf(false) }
@@ -103,6 +144,7 @@ fun SettingsScreen(
     var showClearSnapshotsDialog by remember { mutableStateOf(false) }
     var showBulkImportSheet by remember { mutableStateOf(false) }
     var showVideoExportSheet by remember { mutableStateOf(false) }
+    var showTrashSheet by remember { mutableStateOf(false) }
     var pendingVideoExportFavorites by remember { mutableStateOf(true) }
     var pendingVideoExportCategory by remember { mutableStateOf<String?>(null) }
     var pendingExportIncludeSnapshots by remember { mutableStateOf(true) }
@@ -151,6 +193,15 @@ fun SettingsScreen(
         if (uri != null) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
             viewModel.exportTelemetry(uri)
+        }
+    }
+
+    val autoBackupTreeLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            viewModel.setAutoBackupFolder(uri)
         }
     }
 
@@ -308,100 +359,6 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    text = "Remind later timer",
-                                    fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 14.5.sp,
-                                    color = colors.inkPrimary
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "Delay or scheduled time for notification reminders",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkMuted
-                                )
-                            }
-                            Box {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = colors.surfaceRecessed,
-                                    modifier = Modifier.clickable {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        showReminderMenu = true
-                                    }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Text(
-                                            text = reminderDisplayLabel,
-                                            fontFamily = SavyorSansFamily,
-                                            fontSize = 12.5.sp,
-                                            fontWeight = FontWeight.Medium,
-                                            color = colors.inkPrimary
-                                        )
-                                        Icon(
-                                            imageVector = Icons.Outlined.ArrowDropDown,
-                                            contentDescription = "Choose reminder timer",
-                                            tint = colors.inkMuted,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                    }
-                                }
-                                DropdownMenu(
-                                    expanded = showReminderMenu,
-                                    onDismissRequest = { showReminderMenu = false },
-                                    modifier = Modifier.background(colors.surfaceElevated)
-                                ) {
-                                    EncryptedSettingsManager.REMINDER_PRESET_HOURS.forEach { hrs ->
-                                        val label = if (hrs == 1) "1 hour" else "$hrs hours"
-                                        DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    text = label,
-                                                    fontFamily = SavyorSansFamily,
-                                                    color = colors.inkPrimary
-                                                )
-                                            },
-                                            onClick = {
-                                                showReminderMenu = false
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                viewModel.setReminderDelayHours(hrs)
-                                            }
-                                        )
-                                    }
-                                    HorizontalDivider(color = colors.borderSubtle, thickness = 0.5.dp)
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = "Custom...",
-                                                fontFamily = SavyorSansFamily,
-                                                fontWeight = FontWeight.Medium,
-                                                color = colors.unreadFg
-                                            )
-                                        },
-                                        onClick = {
-                                            showReminderMenu = false
-                                            showCustomReminderDialog = true
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        SettingsHairline()
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
                                 .clickable {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     viewModel.resetOnboardingForReplay()
@@ -424,6 +381,323 @@ fun SettingsScreen(
                                 tint = colors.inkMuted,
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
+                    }
+                }
+
+                // 1b. Reminders
+                item {
+                    SectionLabel("Reminders")
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    MatteSettingsGroup {
+                        // Enable Smart Reminders toggle
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Smart Reminders",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Periodic nudge to review saved unread reels",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Switch(
+                                checked = reminderEnabled,
+                                onCheckedChange = { enabled ->
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    if (enabled) {
+                                        runWithNotificationPermission {
+                                            viewModel.setReminderEnabled(true)
+                                        }
+                                    } else {
+                                        viewModel.setReminderEnabled(false)
+                                    }
+                                },
+                                colors = savyorSwitchColors(colors)
+                            )
+                        }
+
+                        SettingsHairline()
+
+                        // Frequency selector
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Frequency",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Text(
+                                    text = ReminderPreferences.formatIntervalLabel(reminderIntervalHours),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                val frequencyOptions = listOf(
+                                    12 to "12h",
+                                    24 to "24h",
+                                    48 to "48h",
+                                    72 to "72h",
+                                    168 to "Weekly"
+                                )
+                                frequencyOptions.forEach { (hrs, label) ->
+                                    val selected = reminderIntervalHours == hrs
+                                    Surface(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.setReminderIntervalHours(hrs)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) colors.ctaBg else colors.surfaceRecessed,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                fontFamily = SavyorSansFamily,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) colors.ctaFg else colors.inkSecondary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsHairline()
+
+                        // Preferred time presets
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Preferred time",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Text(
+                                    text = ReminderPreferences.formatPreferredHourLabel(reminderPreferredHour),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                val timePresets = listOf(
+                                    9 to "Morning",
+                                    14 to "Afternoon",
+                                    19 to "Evening"
+                                )
+                                timePresets.forEach { (hour, label) ->
+                                    val selected = reminderPreferredHour == hour
+                                    Surface(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.setReminderPreferredHour(hour)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) colors.ctaBg else colors.surfaceRecessed,
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 8.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                fontFamily = SavyorSansFamily,
+                                                fontSize = 12.sp,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (selected) colors.ctaFg else colors.inkSecondary,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        SettingsHairline()
+
+                        // Quiet hours toggle
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Quiet hours",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Pause reminders between 22:00 and 08:00",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Switch(
+                                checked = reminderQuietHoursEnabled,
+                                onCheckedChange = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.setReminderQuietHoursEnabled(it)
+                                },
+                                colors = savyorSwitchColors(colors)
+                            )
+                        }
+
+                        SettingsHairline()
+
+                        // Starred only toggle
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Starred only",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Only remind about starred unread reels",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Switch(
+                                checked = reminderIncludeStarredOnly,
+                                onCheckedChange = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    viewModel.setReminderIncludeStarredOnly(it)
+                                },
+                                colors = savyorSwitchColors(colors)
+                            )
+                        }
+
+                        SettingsHairline()
+
+                        // Send Test Reminder button
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Test notification",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Preview how a reminder notification looks",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Surface(
+                                onClick = {
+                                    if (!isSendingTestReminder) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        runWithNotificationPermission {
+                                            viewModel.sendTestReminder()
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.surfaceRecessed,
+                                border = BorderStroke(1.dp, colors.borderSubtle)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (isSendingTestReminder) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.inkPrimary
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.NotificationsActive,
+                                            contentDescription = null,
+                                            tint = colors.inkPrimary,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = "Send Test Reminder",
+                                        fontFamily = SavyorSansFamily,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.inkPrimary
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -815,41 +1089,6 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
 
                     MatteSettingsGroup {
-                        // Notes only (.zip)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    "Notes only (.zip)",
-                                    fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 14.5.sp,
-                                    color = colors.inkPrimary
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    "Fast database-only archive for quick reinstall restore",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkMuted
-                                )
-                            }
-                            SettingsActionButton(
-                                text = "Export",
-                                enabled = !isBackingUp && !isRestoring,
-                                onClick = {
-                                    pendingExportIncludeSnapshots = false
-                                    exportBackupLauncher.launch("savyor-notes-${System.currentTimeMillis()}.zip")
-                                }
-                            )
-                        }
-
-                        SettingsHairline()
-
                         // Full backup (.zip)
                         Row(
                             modifier = Modifier
@@ -928,6 +1167,104 @@ fun SettingsScreen(
                                 onClick = {
                                     importBackupLauncher.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
                                 }
+                            )
+                        }
+
+                        SettingsHairline()
+
+                        // Weekly Auto-Backup to SAF folder
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        "Weekly auto-backup",
+                                        fontFamily = SavyorSansFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 14.5.sp,
+                                        color = colors.inkPrimary
+                                    )
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    val autoSub = when {
+                                        autoBackupTreeUri.isBlank() -> "Choose a folder to keep the last 3 backups"
+                                        lastAutoBackupMs > 0L -> {
+                                            val fmt = remember(lastAutoBackupMs) {
+                                                java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.getDefault())
+                                                    .format(java.util.Date(lastAutoBackupMs))
+                                            }
+                                            "Folder linked · Last run: $fmt"
+                                        }
+                                        else -> "Folder linked · Scheduled weekly"
+                                    }
+                                    Text(
+                                        text = autoSub,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkMuted
+                                    )
+                                }
+                                Switch(
+                                    checked = autoBackupEnabled && autoBackupTreeUri.isNotBlank(),
+                                    onCheckedChange = { checked ->
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (checked && autoBackupTreeUri.isBlank()) {
+                                            autoBackupTreeLauncher.launch(null)
+                                        } else {
+                                            viewModel.setAutoBackupEnabled(checked)
+                                        }
+                                    },
+                                    colors = savyorSwitchColors(colors)
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            SettingsActionButton(
+                                text = if (autoBackupTreeUri.isBlank()) "Select Folder" else "Change Folder",
+                                enabled = true,
+                                isLoading = false,
+                                onClick = { autoBackupTreeLauncher.launch(null) }
+                            )
+                        }
+
+                        SettingsHairline()
+
+                        // Recently Deleted (Trash)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showTrashSheet = true
+                                }
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    "Recently deleted (Trash)",
+                                    fontFamily = SavyorSansFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 14.5.sp,
+                                    color = colors.inkPrimary
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "${trashedReels.size} item${if (trashedReels.size == 1) "" else "s"} · auto-purged after 30 days",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Outlined.ChevronRight,
+                                contentDescription = "Open Trash",
+                                tint = colors.inkMuted,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
 
@@ -1081,41 +1418,6 @@ fun SettingsScreen(
                                     viewModel.setShareAnonymousDiagnostics(it)
                                 },
                                 colors = savyorSwitchColors(colors)
-                            )
-                        }
-
-                        SettingsHairline()
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                Text(
-                                    "Send anonymous diagnostics",
-                                    fontFamily = SavyorSansFamily,
-                                    fontWeight = FontWeight.Medium,
-                                    fontSize = 14.5.sp,
-                                    color = colors.inkPrimary
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    if (bufferedDiagnosticsCount > 0) {
-                                        "$bufferedDiagnosticsCount scrubbed event(s) buffered locally"
-                                    } else {
-                                        "No buffered diagnostic events yet"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkMuted
-                                )
-                            }
-                            SettingsActionButton(
-                                text = "Send",
-                                enabled = bufferedDiagnosticsCount > 0,
-                                onClick = { viewModel.sendAnonymousDiagnostics() }
                             )
                         }
 
@@ -1370,6 +1672,100 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    if (showTrashSheet) {
+        val trashSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showTrashSheet = false },
+            sheetState = trashSheetState,
+            containerColor = colors.surfaceElevated,
+            scrimColor = Color.Black.copy(alpha = 0.56f)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text("Recently deleted", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
+                        Text(
+                            "Items are permanently removed after 30 days",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted
+                        )
+                    }
+                    if (trashedReels.isNotEmpty()) {
+                        TextButton(onClick = { viewModel.emptyTrash() }) {
+                            Text("Empty Trash", color = colors.errorFg, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                if (trashedReels.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("Trash is empty", style = MaterialTheme.typography.bodyMedium, color = colors.inkMuted)
+                    }
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 420.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        items(trashedReels.size, key = { trashedReels[it].shortcode }) { idx ->
+                            val item = trashedReels[idx]
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.surfaceCard,
+                                border = BorderStroke(1.dp, colors.borderSubtle),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title.ifBlank { item.category },
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = colors.inkPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.category,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.inkMuted
+                                        )
+                                    }
+                                    TextButton(onClick = { viewModel.restoreFromTrash(item.shortcode) }) {
+                                        Text("Restore", color = colors.inkPrimary, fontSize = 12.5.sp)
+                                    }
+                                    TextButton(onClick = { viewModel.permanentlyDeleteFromTrash(item.shortcode) }) {
+                                        Text("Delete", color = colors.errorFg, fontSize = 12.5.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }

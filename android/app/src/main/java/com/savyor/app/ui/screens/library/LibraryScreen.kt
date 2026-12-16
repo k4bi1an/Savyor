@@ -1,5 +1,7 @@
 package com.savyor.app.ui.screens.library
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -33,6 +35,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material3.*
 import androidx.compose.material3.pulltorefresh.PullToRefreshContainer
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
@@ -81,6 +84,9 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.savyor.app.data.local.entity.CategoryEntity
 import com.savyor.app.data.local.entity.ReelEntity
+import com.savyor.app.data.remote.ErrorFixHint
+import com.savyor.app.data.remote.ErrorMessageMapper
+import com.savyor.app.data.remote.PlatformUrlParser
 import com.savyor.app.ui.components.BulkImportSheet
 import com.savyor.app.ui.components.springPressClickable
 import com.savyor.app.ui.theme.*
@@ -106,7 +112,9 @@ fun LibraryScreen(
     onNavigateToDetail: (String) -> Unit,
     onNavigateToSettings: () -> Unit,
     onNavigateToManageCategories: () -> Unit = {},
-    onNavigateToUpdate: () -> Unit = {}
+    onNavigateToUpdate: () -> Unit = {},
+    openSaveDialogRequested: Boolean = false,
+    onConsumeOpenSaveDialog: () -> Unit = {}
 ) {
     val colors = LocalSavyorColors.current
     val categories by viewModel.categories.collectAsState()
@@ -118,14 +126,21 @@ fun LibraryScreen(
     val viewMode by viewModel.viewMode.collectAsState()
     val sortOrder by viewModel.sortOrder.collectAsState()
     val dateFilter by viewModel.dateFilter.collectAsState()
+    val selectedPlatform by viewModel.selectedPlatform.collectAsState()
     val pendingAppUpdate by viewModel.pendingAppUpdate.collectAsState()
     val isDownloadingAppUpdate by viewModel.isDownloadingAppUpdate.collectAsState()
     val appUpdateDownloadProgress by viewModel.appUpdateDownloadProgress.collectAsState()
     val pendingDeleteBanner by viewModel.pendingDeleteBanner.collectAsState()
     val discoveredImportItems by viewModel.discoveredImportItems.collectAsState()
     val bulkImportStatus by viewModel.bulkImportStatus.collectAsState()
+    val failedReelsCount by viewModel.failedReelsCount.collectAsState()
+    val selectedShortcodes by viewModel.selectedShortcodes.collectAsState()
+    val libraryChatMessages by viewModel.libraryChatMessages.collectAsState()
+    val isAskingLibrary by viewModel.isAskingLibrary.collectAsState()
 
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     var showAddSheet by remember { mutableStateOf(false) }
@@ -134,6 +149,22 @@ fun LibraryScreen(
     var showCustomDatePicker by remember { mutableStateOf(false) }
     var isSearchFocused by remember { mutableStateOf(false) }
     var showFilterSheet by remember { mutableStateOf(false) }
+    var showAssistantSheet by remember { mutableStateOf(false) }
+    var selectModeArmed by remember { mutableStateOf(false) }
+    var showBatchCategoryDialog by remember { mutableStateOf(false) }
+    var showBatchStatusDialog by remember { mutableStateOf(false) }
+
+    val selectionMode = selectModeArmed || selectedShortcodes.isNotEmpty()
+    LaunchedEffect(openSaveDialogRequested) {
+        if (openSaveDialogRequested) {
+            showAddSheet = true
+            onConsumeOpenSaveDialog()
+        }
+    }
+    BackHandler(enabled = selectionMode) {
+        selectModeArmed = false
+        viewModel.clearSelection()
+    }
 
     val bulkImportFileLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -373,11 +404,12 @@ fun LibraryScreen(
         }
     }
 
-    val activeFilterCount = remember(selectedStatus, starredOnly, sortOrder, dateFilter) {
+    val activeFilterCount = remember(selectedStatus, starredOnly, sortOrder, dateFilter, selectedPlatform) {
         (if (selectedStatus != "All") 1 else 0) +
             (if (starredOnly) 1 else 0) +
             (if (sortOrder != SortOrder.NEWEST) 1 else 0) +
-            (if (dateFilter !is DateFilter.AnyTime) 1 else 0)
+            (if (dateFilter !is DateFilter.AnyTime) 1 else 0) +
+            (if (selectedPlatform != PlatformFilter.ALL) 1 else 0)
     }
 
     LaunchedEffect(Unit) {
@@ -437,6 +469,37 @@ fun LibraryScreen(
                             Row(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showAssistantSheet = true
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.AutoAwesome,
+                                        contentDescription = "Ask Your Library",
+                                        tint = colors.inkPrimary,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (selectionMode) {
+                                            selectModeArmed = false
+                                            viewModel.clearSelection()
+                                        } else {
+                                            selectModeArmed = true
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        imageVector = if (selectionMode) Icons.Filled.CheckCircle else Icons.Outlined.Checklist,
+                                        contentDescription = if (selectionMode) "Exit Select Mode" else "Select Reels",
+                                        tint = if (selectionMode) colors.ctaBg else colors.inkPrimary,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                }
                                 val viewIcon = when (viewMode) {
                                     ViewMode.GRID -> Icons.Outlined.GridView
                                     ViewMode.LIST -> Icons.Outlined.ViewAgenda
@@ -650,7 +713,8 @@ fun LibraryScreen(
             }
         ) { innerPadding ->
             val hasSearchOrFilter = searchQuery.isNotBlank() || starredOnly ||
-                selectedStatus != "All" || dateFilter !is DateFilter.AnyTime
+                selectedStatus != "All" || dateFilter !is DateFilter.AnyTime ||
+                selectedPlatform != PlatformFilter.ALL
 
             Box(
                 modifier = Modifier
@@ -713,7 +777,7 @@ fun LibraryScreen(
                         }
                     }
 
-                    if (bulkImportStatus.isRunning || bulkImportStatus.isPausedOnRateLimit) {
+                    if (bulkImportStatus.isRunning || bulkImportStatus.isPausedOnRateLimit || bulkImportStatus.isPausedByUser) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -728,9 +792,101 @@ fun LibraryScreen(
                                 color = if (bulkImportStatus.isPausedOnRateLimit) colors.errorFg else colors.inkSecondary,
                                 modifier = Modifier.weight(1f)
                             )
-                            if (bulkImportStatus.isPausedOnRateLimit && bulkImportStatus.remainingUrls.isNotEmpty()) {
-                                TextButton(onClick = { viewModel.startBulkImport(bulkImportStatus.remainingUrls) }) {
-                                    Text("Resume", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                if (bulkImportStatus.isRunning) {
+                                    TextButton(
+                                        onClick = { viewModel.pauseBulkImport() },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Pause", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                                    }
+                                } else if (bulkImportStatus.remainingUrls.isNotEmpty()) {
+                                    TextButton(
+                                        onClick = { viewModel.startBulkImport(bulkImportStatus.remainingUrls) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text("Resume", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkPrimary)
+                                    }
+                                }
+                                TextButton(
+                                    onClick = { viewModel.cancelBulkImport() },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Cancel", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.errorFg)
+                                }
+                            }
+                        }
+                    }
+
+                    if (failedReelsCount > 0) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.errorBg,
+                            border = BorderStroke(1.dp, colors.errorFg.copy(alpha = 0.25f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = SavyorPageMargin, vertical = 6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = colors.errorFg,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "$failedReelsCount failed reel${if (failedReelsCount == 1) "" else "s"}",
+                                        fontFamily = SavyorSansFamily,
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = colors.errorFg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    TextButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.clearFailedReels()
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Clear", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.inkSecondary)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            viewModel.retryAllFailedReels()
+                                        },
+                                        shape = RoundedCornerShape(8.dp),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = colors.errorFg,
+                                            contentColor = Color.White
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(13.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Retry All", fontFamily = SavyorSansFamily, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                                    }
                                 }
                             }
                         }
@@ -808,8 +964,19 @@ fun LibraryScreen(
                                                 ReelGridCard(
                                                     reel = reel,
                                                     clickEnabled = draggingReel == null,
-                                                    onClick = { onNavigateToDetail(reel.shortcode) },
-                                                    onRetry = { viewModel.retryReel(reel.cleanUrl) }
+                                                    selectionMode = selectionMode,
+                                                    isSelected = reel.shortcode in selectedShortcodes,
+                                                    onClick = {
+                                                        if (selectionMode) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            viewModel.toggleSelection(reel.shortcode)
+                                                        } else {
+                                                            onNavigateToDetail(reel.shortcode)
+                                                        }
+                                                    },
+                                                    onRetry = { viewModel.retryReel(reel.cleanUrl) },
+                                                    onDelete = { viewModel.softDeleteReel(reel) },
+                                                    onOpenSettings = onNavigateToSettings
                                                 )
                                             }
                                         }
@@ -844,8 +1011,23 @@ fun LibraryScreen(
                                                 ReelListRow(
                                                     reel = reel,
                                                     clickEnabled = draggingReel == null,
-                                                    onClick = { onNavigateToDetail(reel.shortcode) },
-                                                    onRetry = { viewModel.retryReel(reel.cleanUrl) }
+                                                    selectionMode = selectionMode,
+                                                    isSelected = reel.shortcode in selectedShortcodes,
+                                                    onClick = {
+                                                        if (selectionMode) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            viewModel.toggleSelection(reel.shortcode)
+                                                        } else {
+                                                            onNavigateToDetail(reel.shortcode)
+                                                        }
+                                                    },
+                                                    onRetry = { viewModel.retryReel(reel.cleanUrl) },
+                                                    onDelete = { viewModel.softDeleteReel(reel) },
+                                                    onOpenSettings = onNavigateToSettings,
+                                                    onCycleStatus = {
+                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                        viewModel.cycleReelStatus(reel)
+                                                    }
                                                 )
                                             }
                                         }
@@ -883,7 +1065,19 @@ fun LibraryScreen(
                                                 ReelCompactRow(
                                                     reel = reel,
                                                     clickEnabled = draggingReel == null,
-                                                    onClick = { onNavigateToDetail(reel.shortcode) }
+                                                    selectionMode = selectionMode,
+                                                    isSelected = reel.shortcode in selectedShortcodes,
+                                                    onClick = {
+                                                        if (selectionMode) {
+                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                            viewModel.toggleSelection(reel.shortcode)
+                                                        } else {
+                                                            onNavigateToDetail(reel.shortcode)
+                                                        }
+                                                    },
+                                                    onRetry = { viewModel.retryReel(reel.cleanUrl) },
+                                                    onDelete = { viewModel.softDeleteReel(reel) },
+                                                    onOpenSettings = onNavigateToSettings
                                                 )
                                                 if (index < pageReels.lastIndex) {
                                                     HorizontalDivider(
@@ -900,17 +1094,15 @@ fun LibraryScreen(
                     }
                 }
 
-                // Pull-to-Refresh Indicator
+                // Pull-to-Refresh Indicator (unclipped so deep pulls never hide the spinner)
                 val showPullIndicator = pullRefreshState.isRefreshing || pullRefreshState.verticalOffset > 2f
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .fillMaxWidth()
-                        .height(84.dp)
-                        .clipToBounds(),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    if (showPullIndicator) {
+                if (showPullIndicator) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth(),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
                         PullToRefreshContainer(
                             state = pullRefreshState,
                             containerColor = colors.surfaceElevated,
@@ -1065,6 +1257,129 @@ fun LibraryScreen(
                             contentDescription = "Add Reel",
                             tint = colors.ctaFg,
                             modifier = Modifier.size(20.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Floating Batch Action Bar when multi-select is active
+        AnimatedVisibility(
+            visible = selectionMode && draggingReel == null,
+            enter = fadeIn(tween(180)) + slideInVertically(tween(200)) { it / 2 },
+            exit = fadeOut(tween(150)) + slideOutVertically(tween(150)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(horizontal = 12.dp, vertical = 12.dp)
+        ) {
+            val barShape = RoundedCornerShape(24.dp)
+            Surface(
+                shape = barShape,
+                color = colors.surfaceElevated,
+                shadowElevation = 8.dp,
+                border = BorderStroke(1.dp, colors.borderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "${selectedShortcodes.size} selected",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = colors.inkPrimary
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            TextButton(
+                                onClick = {
+                                    viewModel.selectAllVisible(baseFilteredReels.map { it.shortcode })
+                                },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text("Select All", fontSize = 12.sp, color = colors.inkPrimary)
+                            }
+                            IconButton(
+                                onClick = {
+                                    selectModeArmed = false
+                                    viewModel.clearSelection()
+                                },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Cancel selection",
+                                    tint = colors.inkMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        val hasSelection = selectedShortcodes.isNotEmpty()
+                        BatchActionChip(
+                            icon = Icons.Outlined.DriveFileMove,
+                            label = "Category",
+                            enabled = hasSelection,
+                            onClick = { showBatchCategoryDialog = true }
+                        )
+                        BatchActionChip(
+                            icon = Icons.Outlined.Flag,
+                            label = "Status",
+                            enabled = hasSelection,
+                            onClick = { showBatchStatusDialog = true }
+                        )
+                        BatchActionChip(
+                            icon = Icons.Outlined.StarOutline,
+                            label = "Star",
+                            enabled = hasSelection,
+                            onClick = {
+                                viewModel.batchToggleStarred(true)
+                                selectModeArmed = false
+                            }
+                        )
+                        BatchActionChip(
+                            icon = Icons.Outlined.ContentCopy,
+                            label = "Markdown",
+                            enabled = hasSelection,
+                            onClick = {
+                                val md = viewModel.buildSelectedMarkdownBundle()
+                                if (md.isNotBlank()) {
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(android.content.ClipData.newPlainText("Savyor Notes", md))
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Copied ${selectedShortcodes.size} notes as Markdown")
+                                    }
+                                    selectModeArmed = false
+                                    viewModel.clearSelection()
+                                }
+                            }
+                        )
+                        BatchActionChip(
+                            icon = Icons.Outlined.Delete,
+                            label = "Trash",
+                            enabled = hasSelection,
+                            isDestructive = true,
+                            onClick = {
+                                viewModel.batchMoveToTrash()
+                                selectModeArmed = false
+                            }
                         )
                     }
                 }
@@ -1354,8 +1669,10 @@ fun LibraryScreen(
 
     // Filter & Sort Matte Sheet
     if (showFilterSheet) {
+        val filterSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showFilterSheet = false },
+            sheetState = filterSheetState,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             containerColor = colors.surfaceElevated,
             scrimColor = Color.Black.copy(alpha = 0.45f),
@@ -1376,7 +1693,7 @@ fun LibraryScreen(
                     .verticalScroll(rememberScrollState())
                     .navigationBarsPadding()
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 20.dp)
+                    .padding(bottom = 28.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1400,6 +1717,27 @@ fun LibraryScreen(
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
+
+                Text(
+                    text = "Saved from",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(PlatformFilter.entries) { pf ->
+                        MatteFilterChip(
+                            text = pf.label,
+                            selected = selectedPlatform == pf,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                viewModel.selectPlatform(pf)
+                            }
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
                     text = "Status",
@@ -1670,9 +2008,22 @@ fun LibraryScreen(
 
     // Add Reel / Bulk Import Sheet
     if (showAddSheet) {
-        var inputUrl by remember { mutableStateOf("") }
+        val sheetContext = LocalContext.current
+        val clipboardUrl = remember {
+            runCatching {
+                val cm = sheetContext.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(sheetContext)?.toString()?.trim()
+                if (!clipText.isNullOrBlank()) {
+                    val urlMatch = Regex("https?://\\S+").find(clipText)?.value?.trimEnd('.', ',', ')', ']')
+                    if (urlMatch != null && PlatformUrlParser.parseSync(urlMatch) != null) urlMatch else null
+                } else null
+            }.getOrNull()
+        }
+        var inputUrl by remember { mutableStateOf(clipboardUrl.orEmpty()) }
+        val addSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
             onDismissRequest = { showAddSheet = false },
+            sheetState = addSheetState,
             shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
             containerColor = colors.surfaceElevated,
             scrimColor = Color.Black.copy(alpha = 0.45f),
@@ -1705,11 +2056,52 @@ fun LibraryScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary
                 )
+                if (clipboardUrl != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            inputUrl = clipboardUrl
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.unreadBg,
+                        border = BorderStroke(1.dp, colors.unreadFg.copy(alpha = 0.25f))
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ContentPaste,
+                                contentDescription = null,
+                                tint = colors.unreadFg,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = if (inputUrl == clipboardUrl) "Prefilled from clipboard" else "Paste from clipboard",
+                                fontFamily = SavyorSansFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.unreadFg,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
                 Spacer(modifier = Modifier.height(12.dp))
                 OutlinedTextField(
                     value = inputUrl,
                     onValueChange = { inputUrl = it },
                     placeholder = { Text("https://www.instagram.com/reel/... or YouTube/TikTok", fontSize = 13.sp) },
+                    trailingIcon = {
+                        if (inputUrl.isNotEmpty()) {
+                            IconButton(onClick = { inputUrl = "" }) {
+                                Icon(Icons.Outlined.Close, contentDescription = "Clear URL", tint = colors.inkMuted, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    },
                     singleLine = true,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -1768,6 +2160,88 @@ fun LibraryScreen(
                 }
             }
         }
+    }
+
+    if (showAssistantSheet) {
+        LibraryAssistantSheet(
+            messages = libraryChatMessages,
+            isAsking = isAskingLibrary,
+            activeCategory = selectedCategory,
+            onAsk = { q, scopeCat -> viewModel.askLibrary(q, scopeCat) },
+            onClearChat = { viewModel.clearLibraryChat() },
+            onOpenReel = { shortcode -> onNavigateToDetail(shortcode) },
+            onDismiss = { showAssistantSheet = false }
+        )
+    }
+
+    if (showBatchCategoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showBatchCategoryDialog = false },
+            containerColor = colors.surfaceElevated,
+            title = {
+                Text("Move ${selectedShortcodes.size} Reels", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    categories.forEach { cat ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    viewModel.batchMoveCategory(cat.name)
+                                    selectModeArmed = false
+                                    showBatchCategoryDialog = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(cat.name, style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBatchCategoryDialog = false }) {
+                    Text("Cancel", color = colors.inkMuted)
+                }
+            }
+        )
+    }
+
+    if (showBatchStatusDialog) {
+        AlertDialog(
+            onDismissRequest = { showBatchStatusDialog = false },
+            containerColor = colors.surfaceElevated,
+            title = {
+                Text("Set Status (${selectedShortcodes.size})", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary)
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf("UNREAD", "REVIEWED", "TRIED", "ARCHIVED").forEach { st ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    viewModel.batchSetStatus(st)
+                                    selectModeArmed = false
+                                    showBatchStatusDialog = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(st, style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showBatchStatusDialog = false }) {
+                    Text("Cancel", color = colors.inkMuted)
+                }
+            }
+        )
     }
 
     if (showBulkImportSheet) {
@@ -1952,14 +2426,18 @@ private fun SideRotatingCategorySlider(
         exit = fadeOut(tween(120)) + slideOutHorizontally(tween(140)) { it / 2 },
         modifier = modifier
     ) {
+        val compactRows = categories.size > 7
+        val pillHeight = if (compactRows) 33.dp else 38.dp
+        val itemSpacing = if (compactRows) 5.dp else 8.dp
         Column(
             horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(itemSpacing),
             modifier = Modifier
                 .width(176.dp)
-                .heightIn(max = 440.dp)
+                .statusBarsPadding()
+                .padding(top = 8.dp, bottom = 84.dp)
+                .heightIn(max = 560.dp)
                 .verticalScroll(rememberScrollState())
-                .padding(vertical = 8.dp)
         ) {
             Text(
                 text = "Move to",
@@ -2007,7 +2485,7 @@ private fun SideRotatingCategorySlider(
                         .onGloballyPositioned { coords ->
                             onRegisterBounds(dropKey, coords.boundsInRoot())
                         }
-                        .height(38.dp)
+                        .height(pillHeight)
                 ) {
                     Row(
                         modifier = Modifier
@@ -2177,8 +2655,12 @@ private fun CircularProgressPercentRing(
 fun ReelGridCard(
     reel: ReelEntity,
     clickEnabled: Boolean = true,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
-    onRetry: () -> Unit = {}
+    onRetry: () -> Unit = {},
+    onDelete: () -> Unit = {},
+    onOpenSettings: () -> Unit = {}
 ) {
     val colors = LocalSavyorColors.current
     val cardShape = RoundedCornerShape(14.dp)
@@ -2193,6 +2675,10 @@ fun ReelGridCard(
             .aspectRatio(0.75f)
             .clip(cardShape)
             .background(colors.surfaceCard)
+            .then(
+                if (isSelected) Modifier.border(2.dp, colors.ctaBg, cardShape)
+                else Modifier
+            )
             .springPressClickable(enabled = clickEnabled, onClick = onClick)
     ) {
         if (isProcessing) {
@@ -2312,6 +2798,8 @@ fun ReelGridCard(
         ReelErrorDialog(
             errorMessage = reel.errorMessage,
             onRetry = { showErrorDialog = false; onRetry() },
+            onDelete = { showErrorDialog = false; onDelete() },
+            onOpenSettings = { showErrorDialog = false; onOpenSettings() },
             onDismiss = { showErrorDialog = false }
         )
     }
@@ -2321,17 +2809,41 @@ fun ReelGridCard(
 private fun ReelErrorDialog(
     errorMessage: String,
     onRetry: () -> Unit,
+    onDelete: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val colors = LocalSavyorColors.current
+    val mentionsApiKey = ErrorMessageMapper.mapMessage(errorMessage).fixHint == ErrorFixHint.OPEN_SETTINGS ||
+        errorMessage.contains("API key", ignoreCase = true) ||
+        errorMessage.contains("Settings", ignoreCase = true)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.surfaceElevated,
         title = { Text("Processing Error", style = MaterialTheme.typography.titleLarge, color = colors.inkPrimary) },
-        text = { Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(errorMessage, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                if (mentionsApiKey) {
+                    FilledTonalButton(
+                        onClick = onOpenSettings,
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Outlined.Settings, contentDescription = null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Open Settings", fontFamily = SavyorSansFamily, fontSize = 12.5.sp)
+                    }
+                }
+            }
+        },
         confirmButton = {
-            TextButton(onClick = onRetry) {
-                Text("Retry", color = colors.unreadFg)
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = onDelete) {
+                    Text("Delete", color = colors.errorFg)
+                }
+                TextButton(onClick = onRetry) {
+                    Text("Retry", color = colors.unreadFg)
+                }
             }
         },
         dismissButton = {
@@ -2346,8 +2858,13 @@ private fun ReelErrorDialog(
 fun ReelListRow(
     reel: ReelEntity,
     clickEnabled: Boolean = true,
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
-    onRetry: () -> Unit = {}
+    onRetry: () -> Unit = {},
+    onDelete: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
+    onCycleStatus: () -> Unit = {}
 ) {
     val colors = LocalSavyorColors.current
     val shape = RoundedCornerShape(SavyorCardRadius)
@@ -2359,6 +2876,7 @@ fun ReelListRow(
     Surface(
         shape = shape,
         color = colors.surfaceCard,
+        border = if (isSelected) BorderStroke(2.dp, colors.ctaBg) else null,
         modifier = Modifier
             .fillMaxWidth()
             .springPressClickable(enabled = clickEnabled, onClick = onClick)
@@ -2481,13 +2999,36 @@ fun ReelListRow(
                         ) {
                             Text("Retry", fontFamily = SavyorSansFamily, fontSize = 12.sp, color = colors.errorFg)
                         }
-                    } else if (!isProcessing && reel.status.equals("UNREAD", ignoreCase = true)) {
-                        Box(
+                    } else if (!isProcessing) {
+                        val statusUpper = reel.status.trim().uppercase()
+                        val badgeBg = when (statusUpper) {
+                            "UNREAD" -> colors.unreadBg
+                            "REVIEWED" -> colors.reviewedBg
+                            "TRIED" -> colors.triedBg
+                            else -> colors.surfaceRecessed
+                        }
+                        val badgeFg = when (statusUpper) {
+                            "UNREAD" -> colors.unreadFg
+                            "REVIEWED" -> colors.reviewedFg
+                            "TRIED" -> colors.triedFg
+                            else -> colors.inkMuted
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = badgeBg,
                             modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(colors.unreadFg)
-                        )
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(onClick = onCycleStatus)
+                        ) {
+                            Text(
+                                text = statusUpper.lowercase().replaceFirstChar { it.uppercase() },
+                                fontFamily = SavyorSansFamily,
+                                fontSize = 10.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = badgeFg,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -2498,6 +3039,8 @@ fun ReelListRow(
         ReelErrorDialog(
             errorMessage = reel.errorMessage,
             onRetry = { showErrorDialog = false; onRetry() },
+            onDelete = { showErrorDialog = false; onDelete() },
+            onOpenSettings = { showErrorDialog = false; onOpenSettings() },
             onDismiss = { showErrorDialog = false }
         )
     }
@@ -2507,16 +3050,26 @@ fun ReelListRow(
 fun ReelCompactRow(
     reel: ReelEntity,
     clickEnabled: Boolean = true,
-    onClick: () -> Unit
+    selectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onClick: () -> Unit,
+    onRetry: () -> Unit = {},
+    onDelete: () -> Unit = {},
+    onOpenSettings: () -> Unit = {}
 ) {
     val colors = LocalSavyorColors.current
     val isProcessing = reel.processingState in setOf("QUEUED", "DOWNLOADING", "UPLOADING", "ANALYZING", "FRAMES") ||
         reel.status.equals("PROCESSING", ignoreCase = true)
     val isFailed = reel.processingState == "FAILED" || reel.status.equals("FAILED", ignoreCase = true)
+    var showErrorDialog by remember { mutableStateOf(false) }
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(
+                if (isSelected) Modifier.background(colors.ctaBg.copy(alpha = 0.08f), RoundedCornerShape(10.dp))
+                else Modifier
+            )
             .springPressClickable(enabled = clickEnabled, onClick = onClick)
             .padding(vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -2602,7 +3155,15 @@ fun ReelCompactRow(
             }
         }
 
-        if (!isProcessing && !isFailed && reel.status.equals("UNREAD", ignoreCase = true)) {
+        if (isFailed) {
+            Spacer(modifier = Modifier.width(8.dp))
+            TextButton(
+                onClick = { showErrorDialog = true },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) {
+                Text("Inspect", fontFamily = SavyorSansFamily, fontSize = 11.5.sp, color = colors.errorFg)
+            }
+        } else if (!isProcessing && reel.status.equals("UNREAD", ignoreCase = true)) {
             Spacer(modifier = Modifier.width(8.dp))
             Box(
                 modifier = Modifier
@@ -2611,6 +3172,16 @@ fun ReelCompactRow(
                     .background(colors.unreadFg)
             )
         }
+    }
+
+    if (showErrorDialog && !reel.errorMessage.isNullOrBlank()) {
+        ReelErrorDialog(
+            errorMessage = reel.errorMessage,
+            onRetry = { showErrorDialog = false; onRetry() },
+            onDelete = { showErrorDialog = false; onDelete() },
+            onOpenSettings = { showErrorDialog = false; onOpenSettings() },
+            onDismiss = { showErrorDialog = false }
+        )
     }
 }
 
@@ -2783,6 +3354,46 @@ fun EmptyCategoryView(
                 Spacer(modifier = Modifier.width(6.dp))
                 Text("Save Video", fontFamily = SavyorSansFamily, fontWeight = FontWeight.Medium)
             }
+        }
+    }
+}
+
+@Composable
+private fun BatchActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    enabled: Boolean,
+    isDestructive: Boolean = false,
+    onClick: () -> Unit
+) {
+    val colors = LocalSavyorColors.current
+    val fg = when {
+        !enabled -> colors.inkMuted.copy(alpha = 0.45f)
+        isDestructive -> colors.errorFg
+        else -> colors.inkPrimary
+    }
+    val bg = if (isDestructive && enabled) colors.errorBg else colors.surfaceCard
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = bg,
+        border = BorderStroke(1.dp, if (isDestructive && enabled) colors.errorFg.copy(alpha = 0.25f) else colors.borderSubtle),
+        modifier = Modifier
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
+            Text(
+                text = label,
+                fontFamily = SavyorSansFamily,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                color = fg
+            )
         }
     }
 }

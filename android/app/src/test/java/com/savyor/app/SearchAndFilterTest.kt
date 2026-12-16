@@ -2,6 +2,7 @@ package com.savyor.app
 
 import com.savyor.app.data.local.entity.ReelEntity
 import com.savyor.app.ui.screens.library.DateFilter
+import com.savyor.app.ui.screens.library.PlatformFilter
 import com.savyor.app.ui.screens.library.SearchAndFilterHelper
 import com.savyor.app.ui.screens.library.SearchMode
 import org.junit.Assert.*
@@ -80,5 +81,31 @@ class SearchAndFilterTest {
         assertTrue(range.matches(onD1))
         assertTrue(range.matches(onD2))
         assertFalse(range.matches(outside))
+    }
+
+    @Test
+    fun testPlatformFilterMatchesInstagramTikTokAndYouTube() {
+        val ig = reels[0].copy(shortcode = "IG1", sourcePlatform = "INSTAGRAM")
+        val tt = reels[0].copy(
+            shortcode = "tt_1",
+            sourcePlatform = "TIKTOK",
+            cleanUrl = "https://www.tiktok.com/@chef/video/123"
+        )
+        val ytShort = reels[0].copy(
+            shortcode = "yt_s1",
+            sourcePlatform = "YOUTUBE_SHORT",
+            cleanUrl = "https://www.youtube.com/shorts/abc12345"
+        )
+        val ytVid = reels[0].copy(
+            shortcode = "yt_v1",
+            sourcePlatform = "YOUTUBE_VIDEO",
+            cleanUrl = "https://www.youtube.com/watch?v=xyz98765"
+        )
+        val all = listOf(ig, tt, ytShort, ytVid)
+
+        assertEquals(4, all.count { PlatformFilter.ALL.matches(it) })
+        assertEquals(listOf("IG1"), all.filter { PlatformFilter.INSTAGRAM.matches(it) }.map { it.shortcode })
+        assertEquals(listOf("tt_1"), all.filter { PlatformFilter.TIKTOK.matches(it) }.map { it.shortcode })
+        assertEquals(listOf("yt_s1", "yt_v1"), all.filter { PlatformFilter.YOUTUBE.matches(it) }.map { it.shortcode })
     }
 }

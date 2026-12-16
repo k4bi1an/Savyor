@@ -76,7 +76,7 @@ class PreReleaseFeaturesTest {
             availableCategories = listOf("Tech & Code", "Other")
         )
         assertTrue(prompt.contains("visual_memory"))
-        assertTrue(prompt.contains("clothing/colors"))
+        assertTrue(prompt.contains("clothing and colors"))
 
         val sampleJson = """
             {

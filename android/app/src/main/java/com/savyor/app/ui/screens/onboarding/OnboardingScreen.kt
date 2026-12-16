@@ -196,13 +196,13 @@ fun OnboardingScreen(
                             SavyorMiniEmblem(size = 40.dp)
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "Save Reels as notes.",
+                                text = "Save Reels & Videos as notes.",
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = colors.inkPrimary
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Share any Reel or post. Keep the notes, delete the video.",
+                                text = "Share from Instagram, YouTube, or TikTok. Extract transcripts, steps, links & commenter pros/cons — then delete the video.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.inkSecondary
                             )
@@ -214,13 +214,13 @@ fun OnboardingScreen(
                             OnboardingIconBadge(icon = Icons.Outlined.DragIndicator)
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "Flick, file, forget.",
+                                text = "Organize, batch & automate.",
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = colors.inkPrimary
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Long-press a card to sort or Trash. Long-press tabs to reorder.",
+                                text = "Long-press cards to sort or Trash, use Multi-Select for batch actions, pin the Home Widget, and enable Weekly Auto-Backup.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.inkSecondary
                             )
@@ -419,16 +419,16 @@ fun OnboardingScreen(
                         }
 
                         else -> {
-                            OnboardingIconBadge(icon = Icons.Outlined.Search)
+                            OnboardingIconBadge(icon = Icons.Outlined.AutoAwesome)
                             Spacer(modifier = Modifier.height(14.dp))
                             Text(
-                                text = "Find anything in 1 second.",
+                                text = "Ask, focus & time every step.",
                                 style = MaterialTheme.typography.headlineMedium,
                                 color = colors.inkPrimary
                             )
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "Search @creators, your own notes, or products caught on video.",
+                                text = "Chat with Ask Your Library (with clickable notes & links), check off steps in Focus Mode, and run built-in step timers with alarms.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.inkSecondary
                             )

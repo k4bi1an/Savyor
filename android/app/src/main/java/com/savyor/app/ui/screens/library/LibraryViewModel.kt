@@ -20,7 +20,13 @@ import com.savyor.app.data.remote.AppUpdateCheckResult
 import com.savyor.app.data.remote.AppUpdateInfo
 import com.savyor.app.data.remote.AppUpdateManager
 import com.savyor.app.data.remote.DiscoveredInstagramItem
+import com.savyor.app.data.remote.ErrorMessageMapper
 import com.savyor.app.data.remote.InstagramExportParser
+import com.savyor.app.data.remote.LibraryAssistantClient
+import com.savyor.app.data.remote.LibraryChatMessage
+import com.savyor.app.data.remote.PlatformUrlParser
+import com.savyor.app.data.remote.SourcePlatform
+import com.savyor.app.ui.widget.SavyorWidgetProvider
 import com.savyor.app.work.AppUpdateState
 import com.savyor.app.work.BulkImportState
 import com.savyor.app.work.BulkImportStatus
@@ -59,6 +65,28 @@ enum class SortOrder(val label: String) {
 
     companion object {
         fun fromString(raw: String): SortOrder = entries.firstOrNull { it.name == raw } ?: NEWEST
+    }
+}
+
+enum class PlatformFilter(val label: String) {
+    ALL("All"),
+    INSTAGRAM("Instagram"),
+    TIKTOK("TikTok"),
+    YOUTUBE("YouTube");
+
+    fun matches(reel: ReelEntity): Boolean {
+        val dbPlatform = SourcePlatform.fromDb(reel.sourcePlatform)
+        val effective = if (dbPlatform != SourcePlatform.INSTAGRAM) {
+            dbPlatform
+        } else {
+            PlatformUrlParser.parseSync(reel.cleanUrl)?.platform ?: SourcePlatform.INSTAGRAM
+        }
+        return when (this) {
+            ALL -> true
+            INSTAGRAM -> effective == SourcePlatform.INSTAGRAM
+            TIKTOK -> effective == SourcePlatform.TIKTOK
+            YOUTUBE -> effective.isYouTube()
+        }
     }
 }
 
@@ -182,22 +210,30 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         scope = viewModelScope,
         onCommitDelete = { shortcode ->
             withContext(Dispatchers.IO) {
-                val snapDir = File(getApplication<Application>().filesDir, "snapshots/$shortcode")
-                if (snapDir.exists()) {
-                    snapDir.deleteRecursively()
-                }
-                reelDao.deleteByShortcode(shortcode)
+                reelDao.softDeleteToTrash(shortcode)
+                SavyorWidgetProvider.refreshAll(getApplication())
             }
         }
     )
 
+    private val libraryAssistantClient = LibraryAssistantClient()
+
     val pendingDeleteBanner: StateFlow<PendingDeleteBanner?> = softDeleteController.banner
+
+    val trashedReels: StateFlow<List<ReelEntity>> = reelDao.getTrashedReels()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val categories: StateFlow<List<CategoryEntity>> = categoryDao.getAllCategories()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activeJobs: StateFlow<List<ReelEntity>> = reelDao.getActiveProcessingReels()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val failedReelsCount: StateFlow<Int> = reelDao.getAllReels()
+        .map { list ->
+            list.count { it.processingState == "FAILED" || it.status.equals("FAILED", ignoreCase = true) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     private val _selectedCategory = MutableStateFlow("All")
     val selectedCategory: StateFlow<String> = _selectedCategory.asStateFlow()
@@ -219,6 +255,21 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     private val _dateFilter = MutableStateFlow<DateFilter>(DateFilter.AnyTime)
     val dateFilter: StateFlow<DateFilter> = _dateFilter.asStateFlow()
+
+    private val _selectedPlatform = MutableStateFlow(PlatformFilter.ALL)
+    val selectedPlatform: StateFlow<PlatformFilter> = _selectedPlatform.asStateFlow()
+
+    private val _selectedTag = MutableStateFlow<String?>(null)
+    val selectedTag: StateFlow<String?> = _selectedTag.asStateFlow()
+
+    private val _selectedShortcodes = MutableStateFlow<Set<String>>(emptySet())
+    val selectedShortcodes: StateFlow<Set<String>> = _selectedShortcodes.asStateFlow()
+
+    private val _libraryChatMessages = MutableStateFlow<List<LibraryChatMessage>>(emptyList())
+    val libraryChatMessages: StateFlow<List<LibraryChatMessage>> = _libraryChatMessages.asStateFlow()
+
+    private val _isAskingLibrary = MutableStateFlow(false)
+    val isAskingLibrary: StateFlow<Boolean> = _isAskingLibrary.asStateFlow()
 
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
@@ -315,6 +366,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         val starredOnly: Boolean,
         val sortOrder: SortOrder,
         val dateFilter: DateFilter,
+        val platformFilter: PlatformFilter,
         val hiddenShortcodes: Set<String>,
         val refreshTick: Long
     )
@@ -326,6 +378,7 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _starredOnly,
         _sortOrder,
         _dateFilter,
+        _selectedPlatform,
         softDeleteController.hiddenShortcodes,
         _refreshTrigger
     ) { values ->
@@ -336,8 +389,9 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             starredOnly = values[2] as Boolean,
             sortOrder = values[3] as SortOrder,
             dateFilter = values[4] as DateFilter,
-            hiddenShortcodes = values[5] as Set<String>,
-            refreshTick = values[6] as Long
+            platformFilter = values[5] as PlatformFilter,
+            hiddenShortcodes = values[6] as Set<String>,
+            refreshTick = values[7] as Long
         )
     }.flatMapLatest { state ->
         val searchMode = SearchAndFilterHelper.parseSearchMode(state.query)
@@ -375,7 +429,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                     else -> true
                 }
                 val matchesDate = state.dateFilter.matches(reel.createdAt)
-                matchesStar && matchesStatus && matchesCreator && matchesDate
+                val matchesPlatform = state.platformFilter.matches(reel)
+                matchesStar && matchesStatus && matchesCreator && matchesDate && matchesPlatform
             }
             when (state.sortOrder) {
                 SortOrder.NEWEST -> filtered.sortedByDescending { it.createdAt }
@@ -387,9 +442,14 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
 
     val reels: StateFlow<List<ReelEntity>> = combine(
         baseFilteredReels,
-        _selectedCategory
-    ) { list, category ->
-        if (category == "All") list else list.filter { it.category == category }
+        _selectedCategory,
+        _selectedTag
+    ) { list, category, tag ->
+        list.filter { reel ->
+            val matchesCat = category == "All" || reel.category == category
+            val matchesTag = tag.isNullOrBlank() || reel.tags.contains(tag, ignoreCase = true)
+            matchesCat && matchesTag
+        }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     fun selectCategory(category: String) {
@@ -412,12 +472,31 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         _dateFilter.value = filter
     }
 
+    fun selectPlatform(platform: PlatformFilter) {
+        _selectedPlatform.value = platform
+    }
+
+    fun selectTag(tag: String?) {
+        _selectedTag.value = tag?.trim()?.takeIf { it.isNotBlank() }
+    }
+
+    fun filterByCreator(handle: String) {
+        val clean = handle.trim().removePrefix("@")
+        if (clean.isNotBlank()) {
+            _selectedCategory.value = "All"
+            _selectedTag.value = null
+            _searchQuery.value = "@$clean"
+        }
+    }
+
     fun clearAllFilters() {
         _searchQuery.value = ""
         _selectedCategory.value = "All"
         _selectedStatus.value = "All"
         _starredOnly.value = false
         _dateFilter.value = DateFilter.AnyTime
+        _selectedPlatform.value = PlatformFilter.ALL
+        _selectedTag.value = null
     }
 
     fun softDeleteReel(reel: ReelEntity) {
@@ -480,9 +559,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 runCatching {
                     Coil.imageLoader(app).memoryCache?.clear()
                 }
+                SavyorWidgetProvider.refreshAll(app)
             }
             _refreshTrigger.value = System.currentTimeMillis()
-            kotlinx.coroutines.delay(250L)
+            kotlinx.coroutines.delay(450L)
         } finally {
             _isRefreshing.value = false
         }
@@ -495,6 +575,50 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 is EnqueueResult.InvalidUrl -> _snackbarMessage.emit(res.message)
                 is EnqueueResult.Error -> _snackbarMessage.emit("Retry failed: ${res.message}")
             }
+        }
+    }
+
+    fun retryAllFailedReels() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) {
+                scheduler.retryAllFailedReels()
+            }
+            if (count > 0) {
+                _snackbarMessage.emit("Retrying $count failed reel${if (count == 1) "" else "s"}...")
+            } else {
+                _snackbarMessage.emit("No failed reels to retry")
+            }
+        }
+    }
+
+    fun clearFailedReels() {
+        viewModelScope.launch {
+            val failed = withContext(Dispatchers.IO) {
+                reelDao.getFailedReelsOnce()
+            }
+            if (failed.isEmpty()) return@launch
+            withContext(Dispatchers.IO) {
+                failed.forEach { reel ->
+                    val snapDir = File(getApplication<Application>().filesDir, "snapshots/${reel.shortcode}")
+                    if (snapDir.exists()) snapDir.deleteRecursively()
+                    reelDao.deleteByShortcode(reel.shortcode)
+                }
+            }
+            _snackbarMessage.emit("Cleared ${failed.size} failed reel(s)")
+        }
+    }
+
+    fun cycleReelStatus(reel: ReelEntity) {
+        val nextStatus = when (reel.status.trim().uppercase()) {
+            "UNREAD" -> "REVIEWED"
+            "REVIEWED" -> "TRIED"
+            "TRIED" -> "UNREAD"
+            else -> "REVIEWED"
+        }
+        viewModelScope.launch {
+            reelDao.updateStatus(reel.shortcode, nextStatus)
+            val label = nextStatus.lowercase().replaceFirstChar { it.uppercase() }
+            _snackbarMessage.emit("Marked as $label")
         }
     }
 
@@ -582,6 +706,20 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun pauseBulkImport() {
+        BulkImportWorker.pause(getApplication())
+        viewModelScope.launch {
+            _snackbarMessage.emit("Bulk import paused")
+        }
+    }
+
+    fun cancelBulkImport() {
+        BulkImportWorker.cancel(getApplication())
+        viewModelScope.launch {
+            _snackbarMessage.emit("Bulk import cancelled")
+        }
+    }
+
     fun addCategory(name: String) {
         viewModelScope.launch {
             val clean = name.trim()
@@ -624,5 +762,168 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             reelDao.updateCategory(reel.shortcode, newCategory)
             _snackbarMessage.emit("Moved to \"$newCategory\"")
         }
+    }
+
+    // --- Multi-Select Batch Triage ---
+    fun toggleSelection(shortcode: String) {
+        val current = _selectedShortcodes.value
+        _selectedShortcodes.value = if (shortcode in current) current - shortcode else current + shortcode
+    }
+
+    fun selectAllVisible(shortcodes: List<String>) {
+        _selectedShortcodes.value = shortcodes.toSet()
+    }
+
+    fun clearSelection() {
+        _selectedShortcodes.value = emptySet()
+    }
+
+    fun batchMoveCategory(newCategory: String) {
+        val targets = _selectedShortcodes.value.toList()
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                targets.forEach { reelDao.updateCategory(it, newCategory) }
+            }
+            _selectedShortcodes.value = emptySet()
+            _snackbarMessage.emit("Moved ${targets.size} reel(s) to \"$newCategory\"")
+        }
+    }
+
+    fun batchSetStatus(newStatus: String) {
+        val targets = _selectedShortcodes.value.toList()
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                targets.forEach { reelDao.updateStatus(it, newStatus) }
+                SavyorWidgetProvider.refreshAll(getApplication())
+            }
+            _selectedShortcodes.value = emptySet()
+            _snackbarMessage.emit("Marked ${targets.size} reel(s) as $newStatus")
+        }
+    }
+
+    fun batchToggleStarred(starred: Boolean) {
+        val targets = _selectedShortcodes.value.toList()
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                targets.forEach { reelDao.updateStarred(it, starred) }
+                SavyorWidgetProvider.refreshAll(getApplication())
+            }
+            _selectedShortcodes.value = emptySet()
+            _snackbarMessage.emit(if (starred) "Starred ${targets.size} reel(s)" else "Unstarred ${targets.size} reel(s)")
+        }
+    }
+
+    fun batchMoveToTrash() {
+        val targets = _selectedShortcodes.value.toList()
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                targets.forEach { reelDao.softDeleteToTrash(it) }
+                SavyorWidgetProvider.refreshAll(getApplication())
+            }
+            _selectedShortcodes.value = emptySet()
+            _snackbarMessage.emit("Moved ${targets.size} reel(s) to Recently Deleted")
+        }
+    }
+
+    fun buildSelectedMarkdownBundle(): String {
+        val selected = _selectedShortcodes.value
+        val matching = reels.value.filter { it.shortcode in selected }
+        return matching.joinToString("\n\n---\n\n") { reel ->
+            buildString {
+                appendLine("# ${reel.title.ifBlank { "Saved Reel" }}")
+                if (reel.creator.isNotBlank()) appendLine("**Creator:** @${reel.creator} | **Category:** ${reel.category}")
+                if (reel.useWhen.isNotBlank()) appendLine("**Use when:** ${reel.useWhen}")
+                if (reel.summary.isNotBlank()) appendLine("\n${reel.summary}")
+                if (reel.cleanUrl.isNotBlank()) appendLine("\nSource: ${reel.cleanUrl}")
+            }.trim()
+        }
+    }
+
+    // --- Recently Deleted (Trash) ---
+    fun restoreFromTrash(shortcode: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                reelDao.restoreFromTrash(shortcode)
+                SavyorWidgetProvider.refreshAll(getApplication())
+            }
+            _snackbarMessage.emit("Reel restored to library")
+        }
+    }
+
+    fun permanentlyDeleteFromTrash(shortcode: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val snapDir = File(getApplication<Application>().filesDir, "snapshots/$shortcode")
+                if (snapDir.exists()) snapDir.deleteRecursively()
+                reelDao.deleteByShortcode(shortcode)
+            }
+            _snackbarMessage.emit("Permanently deleted")
+        }
+    }
+
+    fun emptyTrash() {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                val trashed = reelDao.getTrashedReelsOnce()
+                trashed.forEach { r ->
+                    val snapDir = File(getApplication<Application>().filesDir, "snapshots/${r.shortcode}")
+                    if (snapDir.exists()) snapDir.deleteRecursively()
+                }
+                reelDao.emptyTrash()
+            }
+            _snackbarMessage.emit("Recently Deleted emptied")
+        }
+    }
+
+    // --- Cross-Library AI Assistant ---
+    fun askLibrary(question: String, scopeCategory: String = _selectedCategory.value) {
+        val clean = question.trim()
+        if (clean.isBlank() || _isAskingLibrary.value) return
+        val userMsg = LibraryChatMessage(
+            id = java.util.UUID.randomUUID().toString(),
+            isUser = true,
+            text = clean
+        )
+        _libraryChatMessages.value = _libraryChatMessages.value + userMsg
+        _isAskingLibrary.value = true
+
+        viewModelScope.launch {
+            try {
+                val reply = libraryAssistantClient.askLibrary(
+                    apiKey = settings.geminiApiKey,
+                    query = clean,
+                    reelDao = reelDao,
+                    categoryFilter = scopeCategory,
+                    modelMode = settings.geminiModelMode
+                )
+                val aiMsg = LibraryChatMessage(
+                    id = java.util.UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = reply.answerText,
+                    citedReels = reply.citedReels,
+                    coverageLabel = reply.coverageLabel
+                )
+                _libraryChatMessages.value = _libraryChatMessages.value + aiMsg
+            } catch (e: Exception) {
+                val mapped = ErrorMessageMapper.map(e, stage = "AI Analysis")
+                val errMsg = LibraryChatMessage(
+                    id = java.util.UUID.randomUUID().toString(),
+                    isUser = false,
+                    text = mapped.userMessage,
+                    isError = true
+                )
+                _libraryChatMessages.value = _libraryChatMessages.value + errMsg
+            } finally {
+                _isAskingLibrary.value = false
+            }
+        }
+    }
+
+    fun clearLibraryChat() {
+        _libraryChatMessages.value = emptyList()
     }
 }

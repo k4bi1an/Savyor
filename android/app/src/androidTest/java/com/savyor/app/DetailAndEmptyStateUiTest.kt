@@ -352,9 +352,178 @@ class DetailAndEmptyStateUiTest {
         }
         composeRule.onNodeWithContentDescription("Open in YouTube").assertIsDisplayed()
         composeRule.onNodeWithText("01:15 · Timeline search demo").assertIsDisplayed()
-        composeRule.onNodeWithTag("youtube_timestamp_chips")
-            .performScrollToNode(hasText("04:12 · Benchmark results"))
+        composeRule.waitUntil(timeoutMillis = 6_000) {
+            composeRule.onAllNodesWithText("04:12 · Benchmark results").fetchSemanticsNodes().isNotEmpty()
+        }
         composeRule.onNodeWithText("04:12 · Benchmark results").assertIsDisplayed()
+
+        runBlocking { db.reelDao().deleteByShortcode(sc) }
+    }
+
+    @Test
+    fun filterSheetDisplaysPlatformChipsAndManageCategoriesWithoutClipping() {
+        val db = SavyorDatabase.getInstance(context)
+        val scYt = "yt_FILTER_UI"
+        val scIg = "IG_FILTER_UI"
+        runBlocking {
+            db.reelDao().deleteByShortcode(scYt)
+            db.reelDao().deleteByShortcode(scIg)
+            db.reelDao().insert(
+                ReelEntity(
+                    shortcode = scYt,
+                    originalUrl = "https://www.youtube.com/watch?v=FILTER1",
+                    cleanUrl = "https://www.youtube.com/watch?v=FILTER1",
+                    sourcePlatform = "YOUTUBE_VIDEO",
+                    title = "YouTube Filter Item",
+                    category = "Tech & Code",
+                    status = "REVIEWED",
+                    processingState = "COMPLETED"
+                )
+            )
+            db.reelDao().insert(
+                ReelEntity(
+                    shortcode = scIg,
+                    originalUrl = "https://www.instagram.com/reel/$scIg/",
+                    cleanUrl = "https://www.instagram.com/reel/$scIg/",
+                    sourcePlatform = "INSTAGRAM",
+                    title = "Instagram Filter Item",
+                    category = "Tech & Code",
+                    status = "REVIEWED",
+                    processingState = "COMPLETED"
+                )
+            )
+        }
+
+        val vm = LibraryViewModel(app)
+        composeRule.setContent {
+            SavyorAppTheme(themeMode = SavyorThemeMode.DARK) {
+                LibraryScreen(
+                    viewModel = vm,
+                    onNavigateToDetail = {},
+                    onNavigateToSettings = {}
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 6_000) {
+            composeRule.onAllNodesWithContentDescription("Filter & Sort").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithContentDescription("Filter & Sort").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Saved from").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithText("Saved from").assertIsDisplayed()
+        composeRule.onNodeWithText("TikTok").assertIsDisplayed()
+        composeRule.onNodeWithText("YouTube").performClick()
+        composeRule.onNodeWithText("Manage Categories").performScrollTo().assertIsDisplayed()
+
+        composeRule.waitUntil(timeoutMillis = 4_000) {
+            composeRule.onAllNodesWithText("Instagram Filter Item").fetchSemanticsNodes().isEmpty()
+        }
+        assertTrue(composeRule.onAllNodesWithText("YouTube Filter Item").fetchSemanticsNodes().isNotEmpty())
+        // Dismiss sheet and verify filtered YouTube card is cleanly displayed
+        composeRule.runOnUiThread { }
+        androidx.test.espresso.Espresso.pressBack()
+        composeRule.waitUntil(timeoutMillis = 4_000) {
+            composeRule.onAllNodesWithText("Filter & Sort").fetchSemanticsNodes().isEmpty()
+        }
+        composeRule.onAllNodesWithText("YouTube Filter Item").onFirst().assertIsDisplayed()
+
+        runBlocking {
+            db.reelDao().deleteByShortcode(scYt)
+            db.reelDao().deleteByShortcode(scIg)
+        }
+    }
+
+    @Test
+    fun askSheetOpensFullWithVisibleComposerAndCleanMarkdown() {
+        val db = SavyorDatabase.getInstance(context)
+        val sc = "V3_ASK_UI_MD"
+        val settings = EncryptedSettingsManager(context)
+        settings.geminiApiKey = "test-key-v3"
+
+        runBlocking {
+            db.reelDao().deleteByShortcode(sc)
+            db.reelDao().insert(
+                ReelEntity(
+                    shortcode = sc,
+                    originalUrl = "https://www.instagram.com/reel/$sc/",
+                    cleanUrl = "https://www.instagram.com/reel/$sc/",
+                    title = "Markdown Sheet Check",
+                    category = "Tech & Code",
+                    summary = "Checks sheet composer and markdown formatting.",
+                    status = "REVIEWED",
+                    processingState = "COMPLETED"
+                )
+            )
+        }
+
+        val mockAssistant = InNoteAssistantClient(
+            client = OkHttpClient.Builder().addInterceptor(Interceptor { chain ->
+                val body = """
+                    {
+                      "id": "chat_md_1",
+                      "status": "completed",
+                      "usage": {"total_tokens": 110},
+                      "steps": [
+                        {
+                          "type": "model_output",
+                          "content": [{"type": "text", "text": "**Core Idea:**\n- **Step One:** Keep clean UI."}]
+                        }
+                      ]
+                    }
+                """.trimIndent()
+                Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                    .body(body.toResponseBody("application/json".toMediaType())).build()
+            }).build(),
+            quotaTracker = QuotaTracker(QuotaTracker.InMemoryKeyValueStore())
+        )
+        val chatVm = InNoteChatViewModel(
+            application = app,
+            shortcode = sc,
+            assistantClient = mockAssistant,
+            quotaTracker = QuotaTracker(QuotaTracker.InMemoryKeyValueStore()),
+            settings = settings,
+            minSendIntervalMs = 0L
+        )
+        val detailVm = ReelDetailViewModel(app, sc)
+
+        composeRule.setContent {
+            SavyorAppTheme(themeMode = SavyorThemeMode.DARK) {
+                ReelDetailScreen(
+                    viewModel = detailVm,
+                    onNavigateBack = {},
+                    injectedChatViewModel = chatVm
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 6_000) {
+            composeRule.onAllNodesWithTag("ask_assistant_button").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.onNodeWithTag("ask_assistant_button").performClick()
+
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithTag("chat_input_field").fetchSemanticsNodes().isNotEmpty()
+        }
+        // Input bar and send button must be immediately visible when sheet opens
+        composeRule.onNodeWithTag("chat_input_field").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_send_button").assertIsDisplayed()
+
+        // Focus composer (opens IME on emulator) and verify input & send stay unclipped above IME
+        composeRule.onNodeWithTag("chat_input_field").performClick()
+        composeRule.onNodeWithTag("chat_input_field").performTextInput("follow up")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("chat_input_field").assertIsDisplayed()
+        composeRule.onNodeWithTag("chat_send_button").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Explain simply").performClick()
+        composeRule.waitUntil(timeoutMillis = 5_000) {
+            composeRule.onAllNodesWithText("Core Idea:", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        // Raw markdown asterisks must NOT be shown
+        composeRule.onAllNodesWithText("**", substring = true).assertCountEquals(0)
 
         runBlocking { db.reelDao().deleteByShortcode(sc) }
     }

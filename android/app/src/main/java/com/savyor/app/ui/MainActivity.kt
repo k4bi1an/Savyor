@@ -69,6 +69,7 @@ class MainActivity : ComponentActivity() {
     private val categoriesViewModel: ManageCategoriesViewModel by viewModels()
     private val targetRouteState = mutableStateOf<String?>(null)
     private val showDebugGridState = mutableStateOf(false)
+    private val openSaveDialogState = mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -81,8 +82,9 @@ class MainActivity : ComponentActivity() {
             SavyorThemeMode.SYSTEM -> (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
         }
         window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(if (isDark) 0xFF0D0D0F.toInt() else 0xFFFAFAFA.toInt()))
-        targetRouteState.value = intent.getStringExtra("navigate_to")
+        targetRouteState.value = resolveTargetRoute(intent)
         showDebugGridState.value = intent.getBooleanExtra("debug_grid", false)
+        openSaveDialogState.value = intent.getBooleanExtra("open_save_dialog", false)
 
         setContent {
             val themeMode by SavyorThemeState.themeMode.collectAsState()
@@ -117,6 +119,7 @@ class MainActivity : ComponentActivity() {
                                 } else {
                                     navController.navigate(targetRoute)
                                 }
+                                targetRouteState.value = null
                             }
                         }
 
@@ -154,7 +157,9 @@ class MainActivity : ComponentActivity() {
                                     },
                                     onNavigateToUpdate = {
                                         navController.navigate(Screen.Update.route)
-                                    }
+                                    },
+                                    openSaveDialogRequested = openSaveDialogState.value,
+                                    onConsumeOpenSaveDialog = { openSaveDialogState.value = false }
                                 )
                             }
 
@@ -198,7 +203,19 @@ class MainActivity : ComponentActivity() {
                                 }
                                 ReelDetailScreen(
                                     viewModel = detailViewModel,
-                                    onNavigateBack = { navController.popBackStack() }
+                                    onNavigateBack = { navController.popBackStack() },
+                                    onNavigateToSettings = { navController.navigate(Screen.Settings.route) },
+                                    onFilterByCreator = { handle ->
+                                        libraryViewModel.filterByCreator(handle)
+                                        navController.popBackStack(Screen.Library.route, false)
+                                    },
+                                    onFilterByTag = { tag ->
+                                        libraryViewModel.selectTag(tag)
+                                        navController.popBackStack(Screen.Library.route, false)
+                                    },
+                                    onNavigateToRelatedReel = { relatedShortcode ->
+                                        navController.navigate(Screen.Detail.createRoute(relatedShortcode))
+                                    }
                                 )
                             }
                         }
@@ -236,9 +253,19 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent?) {
         super.onNewIntent(intent)
         setIntent(intent)
-        targetRouteState.value = intent?.getStringExtra("navigate_to")
+        targetRouteState.value = resolveTargetRoute(intent)
         showDebugGridState.value = intent?.getBooleanExtra("debug_grid", false) ?: false
+        if (intent?.getBooleanExtra("open_save_dialog", false) == true) {
+            openSaveDialogState.value = true
+        }
         intent?.let { handleIncomingUrl(it) }
+    }
+
+    private fun resolveTargetRoute(intent: Intent?): String? {
+        val direct = intent?.getStringExtra("navigate_to")?.takeIf { it.isNotBlank() }
+        if (direct != null) return direct
+        val shortcode = intent?.getStringExtra("shortcode")?.takeIf { it.isNotBlank() }
+        return shortcode?.let { Screen.Detail.createRoute(it) }
     }
 
     private fun handleIncomingUrl(intent: Intent) {
