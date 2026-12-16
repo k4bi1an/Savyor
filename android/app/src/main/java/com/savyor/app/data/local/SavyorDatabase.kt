@@ -21,7 +21,7 @@ import kotlinx.coroutines.launch
         CategoryEntity::class,
         CategoryCorrectionEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class SavyorDatabase : RoomDatabase() {
@@ -117,6 +117,13 @@ abstract class SavyorDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `reels` ADD COLUMN `checked_items_json` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `reels` ADD COLUMN `deleted_at` INTEGER DEFAULT NULL")
+            }
+        }
+
         fun getInstance(context: Context): SavyorDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -124,7 +131,15 @@ abstract class SavyorDatabase : RoomDatabase() {
                     SavyorDatabase::class.java,
                     "savyor.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8
+                    )
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

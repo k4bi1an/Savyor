@@ -10,6 +10,7 @@ import com.savyor.app.data.remote.PlatformUrlParser
 import com.savyor.app.data.remote.SourcePlatform
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
 sealed class EnqueueResult {
@@ -103,26 +104,7 @@ class WorkManagerScheduler(private val context: Context) {
                 Log.i(TAG, "Resetting $storageKey to QUEUED (forceReanalyze=$forceReanalyze)")
             }
 
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(
-                    if (settings.isWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
-                )
-                .build()
-
-            val workRequest = OneTimeWorkRequestBuilder<ProcessReelWorker>()
-                .setInputData(
-                    workDataOf(ProcessReelWorker.KEY_SHORTCODE to storageKey)
-                )
-                .setConstraints(constraints)
-                .addTag("process_reel")
-                .addTag("reel_$storageKey")
-                .build()
-
-            WorkManager.getInstance(context).enqueueUniqueWork(
-                "process_reel_$storageKey",
-                ExistingWorkPolicy.REPLACE,
-                workRequest
-            )
+            enqueueWorker(storageKey, settings.isWifiOnly)
 
             Log.i(TAG, "Enqueued WorkManager job for $storageKey (${platform.dbValue})")
             EnqueueResult.Success(storageKey, isNew = isNew, platform = platform)
@@ -131,5 +113,93 @@ class WorkManagerScheduler(private val context: Context) {
             Log.e(TAG, "Failed enqueueing $storageKey: $err", e)
             EnqueueResult.Error(err)
         }
+    }
+
+    suspend fun retrySingleReel(shortcode: String): EnqueueResult = withContext(Dispatchers.IO) {
+        val db = SavyorDatabase.getInstance(context)
+        val reelDao = db.reelDao()
+        val settings = EncryptedSettingsManager(context)
+        try {
+            val reel = reelDao.getReelByShortcode(shortcode)
+                ?: return@withContext EnqueueResult.Error("Reel not found")
+
+            reelDao.clearLegacyPlaceholderTitle(shortcode)
+            reelDao.updateProcessingAndStatus(
+                shortcode = shortcode,
+                state = "QUEUED",
+                status = "PROCESSING",
+                errorMessage = null,
+                progress = 5,
+                detail = "Queued for retry..."
+            )
+            enqueueWorker(shortcode, settings.isWifiOnly)
+            Log.i(TAG, "Re-queued failed reel $shortcode")
+            EnqueueResult.Success(
+                shortcode = shortcode,
+                isNew = false,
+                platform = SourcePlatform.fromDb(reel.sourcePlatform)
+            )
+        } catch (e: Exception) {
+            val err = e.message ?: e.toString()
+            Log.e(TAG, "Failed retrying $shortcode: $err", e)
+            EnqueueResult.Error(err)
+        }
+    }
+
+    suspend fun retryAllFailedReels(): Int = withContext(Dispatchers.IO) {
+        val db = SavyorDatabase.getInstance(context)
+        val reelDao = db.reelDao()
+        val settings = EncryptedSettingsManager(context)
+        val failedReels = reelDao.getFailedReelsOnce()
+        if (failedReels.isEmpty()) return@withContext 0
+
+        var retriedCount = 0
+        for (reel in failedReels) {
+            runCatching {
+                reelDao.clearLegacyPlaceholderTitle(reel.shortcode)
+                reelDao.updateProcessingAndStatus(
+                    shortcode = reel.shortcode,
+                    state = "QUEUED",
+                    status = "PROCESSING",
+                    errorMessage = null,
+                    progress = 5,
+                    detail = "Queued for retry..."
+                )
+                enqueueWorker(reel.shortcode, settings.isWifiOnly)
+                retriedCount++
+            }.onFailure { err ->
+                Log.e(TAG, "Failed re-queueing ${reel.shortcode}: ${err.message}", err)
+            }
+        }
+        Log.i(TAG, "Re-queued $retriedCount/${failedReels.size} failed reels")
+        retriedCount
+    }
+
+    private fun enqueueWorker(storageKey: String, isWifiOnly: Boolean) {
+        val constraints = Constraints.Builder()
+            .setRequiredNetworkType(
+                if (isWifiOnly) NetworkType.UNMETERED else NetworkType.CONNECTED
+            )
+            .build()
+
+        val workRequest = OneTimeWorkRequestBuilder<ProcessReelWorker>()
+            .setInputData(
+                workDataOf(ProcessReelWorker.KEY_SHORTCODE to storageKey)
+            )
+            .setConstraints(constraints)
+            .setBackoffCriteria(
+                BackoffPolicy.EXPONENTIAL,
+                WorkRequest.MIN_BACKOFF_MILLIS,
+                TimeUnit.MILLISECONDS
+            )
+            .addTag("process_reel")
+            .addTag("reel_$storageKey")
+            .build()
+
+        WorkManager.getInstance(context).enqueueUniqueWork(
+            "process_reel_$storageKey",
+            ExistingWorkPolicy.REPLACE,
+            workRequest
+        )
     }
 }

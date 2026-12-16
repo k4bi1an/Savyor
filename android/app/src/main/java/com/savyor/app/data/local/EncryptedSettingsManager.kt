@@ -50,6 +50,7 @@ class EncryptedSettingsManager(private val context: Context) {
         private const val KEY_DISMISSED_APP_UPDATE_VERSION = "dismissed_app_update_version"
         private const val KEY_SHOW_USE_WHEN_CUES = "show_use_when_cues"
         private const val KEY_HAS_COMPLETED_ONBOARDING = "has_completed_onboarding"
+        private const val KEY_ONBOARDING_VERSION_CODE = "onboarding_seen_version_code"
         private const val KEY_SHARE_ANONYMOUS_DIAGNOSTICS = "share_anonymous_diagnostics"
         private const val KEY_REMINDER_DELAY_HOURS = "reminder_delay_hours"
         private const val KEY_REMINDER_MODE = "reminder_mode"
@@ -57,6 +58,9 @@ class EncryptedSettingsManager(private val context: Context) {
         private const val KEY_LAST_DAILY_UPDATE_CHECK_DATE = "last_daily_update_check_date"
         private const val KEY_LAST_NOTIFIED_APP_UPDATE_VERSION = "last_notified_app_update_version"
         private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
+        private const val KEY_AUTO_BACKUP_ENABLED = "auto_backup_enabled"
+        private const val KEY_AUTO_BACKUP_TREE_URI = "auto_backup_tree_uri"
+        private const val KEY_LAST_AUTO_BACKUP_MS = "last_auto_backup_ms"
     }
 
     var geminiApiKey: String
@@ -141,9 +145,22 @@ class EncryptedSettingsManager(private val context: Context) {
         get() = prefs.getBoolean(KEY_SHOW_USE_WHEN_CUES, false)
         set(value) = prefs.edit().putBoolean(KEY_SHOW_USE_WHEN_CUES, value).apply()
 
+    var onboardingSeenVersionCode: Int
+        get() = prefs.getInt(KEY_ONBOARDING_VERSION_CODE, 0)
+        set(value) = prefs.edit().putInt(KEY_ONBOARDING_VERSION_CODE, value).apply()
+
     var hasCompletedOnboarding: Boolean
-        get() = prefs.getBoolean(KEY_HAS_COMPLETED_ONBOARDING, false)
-        set(value) = prefs.edit().putBoolean(KEY_HAS_COMPLETED_ONBOARDING, value).apply()
+        get() = prefs.getBoolean(KEY_HAS_COMPLETED_ONBOARDING, false) &&
+            onboardingSeenVersionCode >= com.savyor.app.BuildConfig.VERSION_CODE
+        set(value) {
+            prefs.edit()
+                .putBoolean(KEY_HAS_COMPLETED_ONBOARDING, value)
+                .putInt(
+                    KEY_ONBOARDING_VERSION_CODE,
+                    if (value) com.savyor.app.BuildConfig.VERSION_CODE else 0
+                )
+                .apply()
+        }
 
     var shareAnonymousDiagnostics: Boolean
         get() = prefs.getBoolean(KEY_SHARE_ANONYMOUS_DIAGNOSTICS, false)
@@ -195,6 +212,18 @@ class EncryptedSettingsManager(private val context: Context) {
     }
 
     fun isApiKeyConfigured(): Boolean = geminiApiKey.isNotBlank()
+
+    var autoBackupEnabled: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_BACKUP_ENABLED, false)
+        set(value) = prefs.edit().putBoolean(KEY_AUTO_BACKUP_ENABLED, value).apply()
+
+    var autoBackupTreeUri: String
+        get() = prefs.getString(KEY_AUTO_BACKUP_TREE_URI, "") ?: ""
+        set(value) = prefs.edit().putString(KEY_AUTO_BACKUP_TREE_URI, value).apply()
+
+    var lastAutoBackupMs: Long
+        get() = prefs.getLong(KEY_LAST_AUTO_BACKUP_MS, 0L)
+        set(value) = prefs.edit().putLong(KEY_LAST_AUTO_BACKUP_MS, value).apply()
 
     fun getMaskedApiKey(): String {
         val key = geminiApiKey

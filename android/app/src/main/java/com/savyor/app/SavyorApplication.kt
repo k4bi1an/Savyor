@@ -10,6 +10,7 @@ import com.savyor.app.data.local.SavyorDatabase
 import com.savyor.app.data.local.SnapshotCacheManager
 import com.savyor.app.data.remote.AppUpdateManager
 import com.savyor.app.data.remote.YtDlpEngine
+import com.savyor.app.work.AutoBackupWorker
 import com.savyor.app.work.DailyUpdateCheckWorker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,6 +41,13 @@ class SavyorApplication : Application() {
                 val settings = EncryptedSettingsManager(this@SavyorApplication)
                 settings.lastSeenVersionCode = BuildConfig.VERSION_CODE
                 DailyUpdateCheckWorker.scheduleDailyAndCheckIfNewDay(this@SavyorApplication)
+                if (settings.autoBackupEnabled && settings.autoBackupTreeUri.isNotBlank()) {
+                    AutoBackupWorker.schedule(this@SavyorApplication)
+                }
+                runCatching {
+                    val thirtyDaysAgo = System.currentTimeMillis() - (30L * 24L * 3600_000L)
+                    db.reelDao().purgeExpiredTrash(thirtyDaysAgo)
+                }
 
                 val engine = YtDlpEngine(this@SavyorApplication)
 

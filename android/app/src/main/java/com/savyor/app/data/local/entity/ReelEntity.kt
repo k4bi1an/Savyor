@@ -147,5 +147,12 @@ data class ReelEntity(
     val sourcePlatform: String = "INSTAGRAM",
 
     @ColumnInfo(name = "duration_seconds")
-    val durationSeconds: Int? = null
+    val durationSeconds: Int? = null,
+
+    // Interactive checklists & soft-delete trash (Room v8)
+    @ColumnInfo(name = "checked_items_json")
+    val checkedItemsJson: String = "[]",
+
+    @ColumnInfo(name = "deleted_at")
+    val deletedAt: Long? = null
 )

@@ -316,7 +316,8 @@ class ProcessReelWorker(
                 recentCorrections = recentCorrections,
                 videoDurationSec = videoDurationSec,
                 slideCount = slideCount,
-                platform = platform
+                platform = platform,
+                filteredComments = downloadResult.comments
             )
 
             // 5. Call Gemini with telemetry-paced ticker (68%..89%)
@@ -539,10 +540,40 @@ class ProcessReelWorker(
             val rawMsg = (e.cause?.message ?: e.message ?: e.toString())
                 .replace(Regex("\\s+"), " ")
                 .trim()
-            val conciseReason = if (rawMsg.length > 140) rawMsg.take(137) + "..." else rawMsg
-            val errorMsg = "$failingStage failed: $conciseReason"
-            Log.e(TAG, "Failed processing $shortcode [$failingStage]: $rawMsg", e)
-            reelDao.updateProcessingAndStatus(shortcode, "FAILED", "FAILED", errorMsg, 0, null)
+            val maxRetries = 3
+            val initialMapped = ErrorMessageMapper.map(
+                throwable = e,
+                stage = failingStage,
+                platform = platform,
+                retriesExhausted = runAttemptCount >= maxRetries
+            )
+
+            if (initialMapped.isTransient && runAttemptCount < maxRetries) {
+                val retryDetail = ErrorMessageMapper.formatRetryingStatus(
+                    mapped = initialMapped,
+                    attempt = runAttemptCount + 1,
+                    maxAttempts = maxRetries
+                )
+                Log.w(TAG, "Transient failure for $shortcode [$failingStage] (attempt ${runAttemptCount + 1}/$maxRetries): $rawMsg", e)
+                reelDao.updateProcessingAndStatus(
+                    shortcode = shortcode,
+                    state = "QUEUED",
+                    status = "PROCESSING",
+                    errorMessage = null,
+                    progress = 0,
+                    detail = retryDetail
+                )
+                return Result.retry()
+            }
+
+            val finalMapped = ErrorMessageMapper.map(
+                throwable = e,
+                stage = failingStage,
+                platform = platform,
+                retriesExhausted = true
+            )
+            Log.e(TAG, "Failed processing $shortcode [$failingStage]: $rawMsg -> ${finalMapped.userMessage}", e)
+            reelDao.updateProcessingAndStatus(shortcode, "FAILED", "FAILED", finalMapped.userMessage, 0, null)
 
             val errCode = (e as? GeminiApiException)?.statusCode?.toString()
                 ?: (e.cause as? GeminiApiException)?.statusCode?.toString()

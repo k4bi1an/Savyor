@@ -5,18 +5,18 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Scaled 1.35x around (54, 54) to fill Android adaptive 66dp safe zone & SplashScreen icon cleanly -->
+    <!-- Balanced inside Android adaptive icon 66dp safe zone (x=34..74, y=30..78) -->
     <path
         android:fillType="evenOdd"
-        android:pathData="M33.75,21.6 L74.25,21.6 C77.98,21.6 81.0,24.62 81.0,28.35 L81.0,83.025 C81.0,85.25 78.46,86.51 76.68,85.17 L54.0,68.175 L31.32,85.17 C29.54,86.51 27.0,85.25 27.0,83.025 L27.0,28.35 C27.0,24.62 30.02,21.6 33.75,21.6 Z M47.25,35.775 L47.25,57.375 L65.475,46.575 Z"
+        android:pathData="M39.02,30.02 L68.98,30.02 C71.75,30.02 73.98,32.26 73.98,35.02 L73.98,75.48 C73.98,77.13 72.10,78.06 70.78,77.07 L54.0,64.49 L37.22,77.07 C35.90,78.06 34.02,77.13 34.02,75.48 L34.02,35.02 C34.02,32.26 36.25,30.02 39.02,30.02 Z M49.01,40.51 L49.01,56.50 L62.49,48.51 Z"
         android:strokeColor="#55FFFFFF"
-        android:strokeWidth="0.7">
+        android:strokeWidth="0.6">
         <aapt:attr name="android:fillColor">
             <gradient
                 android:endX="54"
-                android:endY="86.4"
+                android:endY="78.0"
                 android:startX="54"
-                android:startY="21.6"
+                android:startY="30.0"
                 android:type="linear">
                 <item
                     android:color="#FFFFFFFF"

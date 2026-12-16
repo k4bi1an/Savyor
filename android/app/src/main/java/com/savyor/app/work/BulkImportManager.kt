@@ -6,6 +6,7 @@ import androidx.work.*
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import com.savyor.app.data.local.SavyorDatabase
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 data class BulkImportStatus(
     val isRunning: Boolean = false,
     val isPausedOnRateLimit: Boolean = false,
+    val isPausedByUser: Boolean = false,
     val totalCount: Int = 0,
     val completedCount: Int = 0,
     val currentShortcode: String = "",
@@ -131,6 +133,28 @@ class BulkImportWorker(
                 )
             )
         }
+
+        fun pause(context: Context) {
+            val current = BulkImportState.status.value
+            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
+            if (current.remainingUrls.isNotEmpty()) {
+                BulkImportState.update(
+                    current.copy(
+                        isRunning = false,
+                        isPausedOnRateLimit = false,
+                        isPausedByUser = true,
+                        statusMessage = "Paused · ${current.remainingUrls.size} left"
+                    )
+                )
+            } else {
+                BulkImportState.update(BulkImportStatus())
+            }
+        }
+
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE_WORK_NAME)
+            BulkImportState.update(BulkImportStatus())
+        }
     }
 
     override suspend fun doWork(): Result {
@@ -164,19 +188,24 @@ class BulkImportWorker(
             }
         )
 
-        val summary = runner.runSequentially(urls) { completed, total, currentUrl ->
-            val sc = com.savyor.app.data.remote.PlatformUrlParser.parseSync(currentUrl)?.storageKey
-                ?: WorkManagerScheduler.extractShortcode(currentUrl).orEmpty()
-            BulkImportState.update(
-                BulkImportStatus(
-                    isRunning = true,
-                    totalCount = total,
-                    completedCount = completed,
-                    currentShortcode = sc,
-                    remainingUrls = urls.drop(completed),
-                    statusMessage = "Importing ${completed + 1}/$total (20s pacing)..."
+        val summary = try {
+            runner.runSequentially(urls) { completed, total, currentUrl ->
+                val sc = com.savyor.app.data.remote.PlatformUrlParser.parseSync(currentUrl)?.storageKey
+                    ?: WorkManagerScheduler.extractShortcode(currentUrl).orEmpty()
+                BulkImportState.update(
+                    BulkImportStatus(
+                        isRunning = true,
+                        totalCount = total,
+                        completedCount = completed,
+                        currentShortcode = sc,
+                        remainingUrls = urls.drop(completed),
+                        statusMessage = "Importing ${completed + 1}/$total (20s pacing)..."
+                    )
                 )
-            )
+            }
+        } catch (ce: CancellationException) {
+            // Preserve state already updated by pause() or cancel()
+            throw ce
         }
 
         if (summary.pausedOn429) {

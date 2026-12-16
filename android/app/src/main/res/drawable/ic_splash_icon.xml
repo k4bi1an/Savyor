@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Dedicated SplashScreen animated icon scaled to fill the Android 12+ splash circle cleanly -->
+    <path
+        android:fillType="evenOdd"
+        android:pathData="M33.75,21.6 L74.25,21.6 C77.98,21.6 81.0,24.62 81.0,28.35 L81.0,83.025 C81.0,85.25 78.46,86.51 76.68,85.17 L54.0,68.175 L31.32,85.17 C29.54,86.51 27.0,85.25 27.0,83.025 L27.0,28.35 C27.0,24.62 30.02,21.6 33.75,21.6 Z M47.25,35.775 L47.25,57.375 L65.475,46.575 Z"
+        android:strokeColor="#55FFFFFF"
+        android:strokeWidth="0.7">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="54"
+                android:endY="86.4"
+                android:startX="54"
+                android:startY="21.6"
+                android:type="linear">
+                <item
+                    android:color="#FFFFFFFF"
+                    android:offset="0.0" />
+                <item
+                    android:color="#FFE8E8ED"
+                    android:offset="0.55" />
+                <item
+                    android:color="#FFC8C8D2"
+                    android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

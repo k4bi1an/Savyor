@@ -7,25 +7,28 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ReelDao {
 
-    @Query("SELECT * FROM reels ORDER BY created_at DESC")
+    @Query("SELECT * FROM reels WHERE deleted_at IS NULL ORDER BY created_at DESC")
     fun getAllReels(): Flow<List<ReelEntity>>
 
-    @Query("SELECT * FROM reels WHERE category = :category ORDER BY created_at DESC")
+    @Query("SELECT * FROM reels WHERE deleted_at IS NULL AND category = :category ORDER BY created_at DESC")
     fun getReelsByCategory(category: String): Flow<List<ReelEntity>>
 
-    @Query("SELECT * FROM reels WHERE status = :status ORDER BY created_at DESC")
+    @Query("SELECT * FROM reels WHERE deleted_at IS NULL AND status = :status ORDER BY created_at DESC")
     fun getReelsByStatus(status: String): Flow<List<ReelEntity>>
 
-    @Query("SELECT * FROM reels WHERE category = :category AND status = :status ORDER BY created_at DESC")
+    @Query("SELECT * FROM reels WHERE deleted_at IS NULL AND category = :category AND status = :status ORDER BY created_at DESC")
     fun getReelsByCategoryAndStatus(category: String, status: String): Flow<List<ReelEntity>>
 
-    @Query("SELECT * FROM reels WHERE processing_state IN ('QUEUED', 'DOWNLOADING', 'UPLOADING', 'ANALYZING', 'FRAMES') ORDER BY created_at ASC")
+    @Query("SELECT * FROM reels WHERE deleted_at IS NULL AND processing_state IN ('QUEUED', 'DOWNLOADING', 'UPLOADING', 'ANALYZING', 'FRAMES') ORDER BY created_at ASC")
     fun getActiveProcessingReels(): Flow<List<ReelEntity>>
 
-    @Query("SELECT * FROM reels WHERE processing_state IN ('QUEUED', 'DOWNLOADING', 'UPLOADING', 'ANALYZING', 'FRAMES')")
+    @Query("SELECT * FROM reels WHERE deleted_at IS NULL AND processing_state IN ('QUEUED', 'DOWNLOADING', 'UPLOADING', 'ANALYZING', 'FRAMES')")
     suspend fun getActiveProcessingReelsOnce(): List<ReelEntity>
 
-    @Query("SELECT * FROM reels ORDER BY created_at DESC")
+    @Query("SELECT * FROM reels WHERE deleted_at IS NULL AND (processing_state = 'FAILED' OR status = 'FAILED') ORDER BY created_at DESC")
+    suspend fun getFailedReelsOnce(): List<ReelEntity>
+
+    @Query("SELECT * FROM reels WHERE deleted_at IS NULL ORDER BY created_at DESC")
     suspend fun getAllReelsOnce(): List<ReelEntity>
 
     @Query("SELECT shortcode FROM reels")
@@ -41,7 +44,7 @@ interface ReelDao {
         """
         SELECT reels.* FROM reels
         JOIN reels_fts ON reels.id = reels_fts.docid
-        WHERE reels_fts MATCH :query
+        WHERE reels.deleted_at IS NULL AND reels_fts MATCH :query
         ORDER BY reels.created_at DESC
         """
     )
@@ -50,7 +53,8 @@ interface ReelDao {
     @Query(
         """
         SELECT * FROM reels
-        WHERE title LIKE '%' || :query || '%'
+        WHERE deleted_at IS NULL AND (
+            title LIKE '%' || :query || '%'
            OR summary LIKE '%' || :query || '%'
            OR transcript LIKE '%' || :query || '%'
            OR original_transcript LIKE '%' || :query || '%'
@@ -62,6 +66,7 @@ interface ReelDao {
            OR extracted_resources LIKE '%' || :query || '%'
            OR user_note LIKE '%' || :query || '%'
            OR visual_memory LIKE '%' || :query || '%'
+        )
         ORDER BY created_at DESC
         """
     )
@@ -88,7 +93,7 @@ interface ReelDao {
     @Query("UPDATE reels SET category = :toCategory, updated_at = :updatedAt WHERE category = :fromCategory")
     suspend fun reassignCategory(fromCategory: String, toCategory: String, updatedAt: Long = System.currentTimeMillis())
 
-    @Query("SELECT COUNT(*) FROM reels WHERE category = :category")
+    @Query("SELECT COUNT(*) FROM reels WHERE deleted_at IS NULL AND category = :category")
     suspend fun countByCategory(category: String): Int
 
     @Query("UPDATE reels SET processing_state = :state, error_message = :errorMessage, updated_at = :updatedAt WHERE shortcode = :shortcode")
@@ -128,6 +133,50 @@ interface ReelDao {
     @Delete
     suspend fun delete(reel: ReelEntity)
 
-    @Query("SELECT COUNT(*) FROM reels")
+    @Query("SELECT COUNT(*) FROM reels WHERE deleted_at IS NULL")
     suspend fun countAll(): Int
+
+    @Query("UPDATE reels SET checked_items_json = :checkedItemsJson, updated_at = :updatedAt WHERE shortcode = :shortcode")
+    suspend fun updateCheckedItems(
+        shortcode: String,
+        checkedItemsJson: String,
+        updatedAt: Long = System.currentTimeMillis()
+    )
+
+    @Query("UPDATE reels SET deleted_at = :deletedAt, updated_at = :deletedAt WHERE shortcode = :shortcode")
+    suspend fun softDeleteToTrash(shortcode: String, deletedAt: Long = System.currentTimeMillis())
+
+    @Query("UPDATE reels SET deleted_at = NULL, updated_at = :updatedAt WHERE shortcode = :shortcode")
+    suspend fun restoreFromTrash(shortcode: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("SELECT * FROM reels WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")
+    fun getTrashedReels(): Flow<List<ReelEntity>>
+
+    @Query("SELECT * FROM reels WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC")
+    suspend fun getTrashedReelsOnce(): List<ReelEntity>
+
+    @Query("DELETE FROM reels WHERE deleted_at IS NOT NULL AND deleted_at < :cutoffMs")
+    suspend fun purgeExpiredTrash(cutoffMs: Long)
+
+    @Query("DELETE FROM reels WHERE deleted_at IS NOT NULL")
+    suspend fun emptyTrash()
+
+    @Query("SELECT * FROM reels WHERE deleted_at IS NULL AND shortcode != :excludeShortcode AND (creator = :creator OR category = :category) ORDER BY created_at DESC LIMIT :limit")
+    suspend fun getRelatedReelsCandidates(
+        excludeShortcode: String,
+        creator: String,
+        category: String,
+        limit: Int = 20
+    ): List<ReelEntity>
+
+    @Query(
+        """
+        SELECT reels.* FROM reels
+        JOIN reels_fts ON reels.id = reels_fts.docid
+        WHERE reels.deleted_at IS NULL AND reels_fts MATCH :query
+        ORDER BY reels.created_at DESC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchReelsFtsOnce(query: String, limit: Int = 10): List<ReelEntity>
 }
