@@ -289,7 +289,15 @@ class GeminiFilesClient(
             ) {
                 return "Only public YouTube videos can be analyzed"
             }
-            return rawMessage.ifBlank { "YouTube analysis failed (HTTP $statusCode)" }
+            if (statusCode == 504 && msg.contains("timed out")) {
+                return rawMessage.ifBlank { "YouTube analysis timed out — tap Retry to resume" }
+            }
+            return ErrorMessageMapper.mapMessage(
+                rawMessage = rawMessage,
+                statusCode = statusCode.takeIf { it > 0 },
+                stage = "AI Analysis",
+                platform = SourcePlatform.YOUTUBE_VIDEO
+            ).userMessage
         }
 
         fun filterValidKeyMoments(
@@ -1132,6 +1140,11 @@ Use "FOR_SURE" ONLY if branding, logo, or unmistakable design makes the match ce
             .readTimeout(90, TimeUnit.SECONDS)
             .callTimeout(105, TimeUnit.SECONDS)
             .build()
+        val syncGenerateClient = client.newBuilder()
+            .connectTimeout(25, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(150, TimeUnit.SECONDS)
+            .build()
 
         // Resume active background agentic interaction if checkpoint exists from prior attempt/handoff
         if (isAgentic) {
@@ -1160,7 +1173,7 @@ Use "FOR_SURE" ONLY if branding, logo, or unmistakable design makes the match ce
                         )
                     }
                     logW("Checkpoint $savedInteractionId no longer valid (${resumeErr.message}); starting fresh")
-                    checkpointStore?.clearInteractionId(storageKey)
+                    checkpointStore.clearInteractionId(storageKey)
                 }
             }
         }
@@ -1183,16 +1196,44 @@ Use "FOR_SURE" ONLY if branding, logo, or unmistakable design makes the match ce
                 )
                 return@withContext analysis.copy(modelUsed = modelId)
             } catch (e: Exception) {
-                lastError = e
                 val hasNext = index < modelChain.lastIndex
                 val mappedMsg = mapYouTubeErrorMessage((e as? GeminiApiException)?.statusCode ?: 0, e.message.orEmpty())
                 val isPrivateOrQuota = mappedMsg.startsWith("Only public YouTube") ||
                     mappedMsg.startsWith("Daily YouTube or AI quota")
-                if (hasNext && !isPrivateOrQuota && shouldFallbackToNextModel(e)) {
-                    logW("YouTube model $modelId failed (${e.message}); falling back to ${modelChain[index + 1]}")
-                    continue
+                val isPollTimeout = e is GeminiApiException &&
+                    e.statusCode == 504 &&
+                    (e.message?.contains("timed out", ignoreCase = true) == true)
+
+                if (isPrivateOrQuota || isPollTimeout) {
+                    throw GeminiStageException("AI Analysis", mappedMsg, e)
                 }
-                throw GeminiStageException("AI Analysis", mappedMsg, e)
+
+                // Fallback to :generateContent with file_uri for YouTube videos if /v1beta/interactions fails
+                logW("YouTube Interactions API failed for $modelId (${e.message}); trying :generateContent fallback")
+                try {
+                    val fallbackAnalysis = generateYouTubeViaGenerateContent(
+                        httpClient = syncGenerateClient,
+                        apiKey = apiKey,
+                        modelId = modelId,
+                        videoId = videoId,
+                        prompt = prompt,
+                        lowMediaResolution = true
+                    )
+                    return@withContext fallbackAnalysis.copy(modelUsed = modelId)
+                } catch (fbErr: Exception) {
+                    lastError = fbErr
+                    val fbMapped = mapYouTubeErrorMessage(
+                        (fbErr as? GeminiApiException)?.statusCode ?: 0,
+                        fbErr.message.orEmpty()
+                    )
+                    val fbPrivateOrQuota = fbMapped.startsWith("Only public YouTube") ||
+                        fbMapped.startsWith("Daily YouTube or AI quota")
+                    if (hasNext && !fbPrivateOrQuota && shouldFallbackToNextModel(fbErr)) {
+                        logW("YouTube fallback model $modelId failed (${fbErr.message}); falling back to ${modelChain[index + 1]}")
+                        continue
+                    }
+                    throw GeminiStageException("AI Analysis", fbMapped, fbErr)
+                }
             }
         }
         val finalMsg = mapYouTubeErrorMessage(
@@ -1273,7 +1314,8 @@ Use "FOR_SURE" ONLY if branding, logo, or unmistakable design makes the match ce
 
         if (status in setOf("failed", "cancelled", "incomplete")) {
             checkpointStore?.clearInteractionId(storageKey)
-            val errText = initial.error?.message ?: "Interaction ended with status=$status"
+            logE("YouTube initial interaction failed ($modelId): $respBody")
+            val errText = buildInteractionFailureMessage(initial.error, status, respBody)
             throw GeminiApiException(500, mapYouTubeErrorMessage(0, errText))
         }
 
@@ -1367,7 +1409,8 @@ Use "FOR_SURE" ONLY if branding, logo, or unmistakable design makes the match ce
                 }
                 "failed", "cancelled", "incomplete" -> {
                     checkpointStore?.clearInteractionId(storageKey)
-                    val errMsg = polled.error?.message ?: "YouTube interaction failed (status=$status)"
+                    logE("YouTube polled interaction failed ($interactionId): $body")
+                    val errMsg = buildInteractionFailureMessage(polled.error, status, body)
                     throw GeminiApiException(400, mapYouTubeErrorMessage(400, errMsg))
                 }
                 else -> {
@@ -1376,6 +1419,95 @@ Use "FOR_SURE" ONLY if branding, logo, or unmistakable design makes the match ce
                 }
             }
         }
+    }
+
+    internal fun buildYouTubeGenerateContentPayload(
+        modelId: String,
+        videoId: String,
+        prompt: String,
+        lowMediaResolution: Boolean = true
+    ): String {
+        val videoUri = PlatformUrlParser.youtubeWatchUrl(videoId)
+        val generationConfig = LinkedHashMap<String, Any>().apply {
+            put("responseMimeType", "application/json")
+            put("maxOutputTokens", MAX_OUTPUT_TOKENS)
+            if (lowMediaResolution) {
+                put("mediaResolution", "MEDIA_RESOLUTION_LOW")
+            }
+            if (modelId in THINKING_LOW_MODELS) {
+                put("thinkingConfig", mapOf("thinkingLevel" to "low"))
+            }
+        }
+        val payload = mapOf(
+            "contents" to listOf(
+                mapOf(
+                    "role" to "user",
+                    "parts" to listOf(
+                        mapOf(
+                            "file_data" to mapOf(
+                                "file_uri" to videoUri
+                            )
+                        ),
+                        mapOf(
+                            "text" to prompt
+                        )
+                    )
+                )
+            ),
+            "generationConfig" to generationConfig
+        )
+        return gson.toJson(payload)
+    }
+
+    private fun generateYouTubeViaGenerateContent(
+        httpClient: OkHttpClient,
+        apiKey: String,
+        modelId: String,
+        videoId: String,
+        prompt: String,
+        lowMediaResolution: Boolean = true
+    ): GeminiReelAnalysis {
+        val url = "$BASE_URL/v1beta/models/$modelId:generateContent?key=$apiKey"
+        val payload = buildYouTubeGenerateContentPayload(
+            modelId = modelId,
+            videoId = videoId,
+            prompt = prompt,
+            lowMediaResolution = lowMediaResolution
+        )
+        val request = Request.Builder()
+            .url(url)
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+
+        val (statusCode, responseBody) = httpClient.newCall(request).execute().use { resp ->
+            Pair(resp.code, resp.body?.string().orEmpty())
+        }
+        if (statusCode !in 200..299) {
+            if (statusCode == 429) {
+                quotaTracker?.recordRateLimit429()
+            }
+            val err = extractConciseApiError(responseBody, statusCode)
+            throw GeminiApiException(statusCode, "HTTP $statusCode ($modelId): $err")
+        }
+        recordUsageIfPresent(responseBody)
+        return parseGeminiResponse(responseBody)
+    }
+
+    private fun buildInteractionFailureMessage(
+        error: InteractionError?,
+        status: String,
+        rawBody: String
+    ): String {
+        val msg = error?.message?.trim().orEmpty()
+        val code = error?.code?.trim().orEmpty()
+        if (msg.isNotBlank() && code.isNotBlank()) return "$code: $msg"
+        if (msg.isNotBlank()) return msg
+        val fallbackDetail = runCatching {
+            val root = JsonParser.parseString(rawBody).asJsonObject
+            root.get("status_detail")?.takeIf { it.isJsonPrimitive }?.asString
+                ?: root.getAsJsonObject("error")?.get("status")?.asString
+        }.getOrNull().orEmpty()
+        return fallbackDetail.ifBlank { "YouTube interaction failed (status=$status)" }
     }
 
     private fun recordInteractionUsageIfPresent(interaction: InteractionResponse) {
@@ -1446,7 +1578,7 @@ Use "FOR_SURE" ONLY if branding, logo, or unmistakable design makes the match ce
     }
 
     private fun extractConciseApiError(body: String, statusCode: Int): String {
-        if (body.isBlank()) return "Request failed"
+        if (body.isBlank()) return "Request failed (HTTP $statusCode)"
         return try {
             val root = JsonParser.parseString(body).asJsonObject
             root.getAsJsonObject("error")?.get("message")?.asString ?: body.take(140)

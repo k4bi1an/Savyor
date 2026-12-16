@@ -208,5 +208,74 @@ class YouTubeAgenticModeTest {
 
         val html2 = """<meta itemprop="duration" content="PT1H12M5S" />"""
         assertEquals(4325, YouTubeMetadataClient.parseDurationSecondsFromHtml(html2))
+
+        val htmlDesc = """{"shortDescription":"Printer used: Bambu Lab X1 Carbon\nLaser: xTool X1"}"""
+        assertEquals(
+            "Printer used: Bambu Lab X1 Carbon\nLaser: xTool X1",
+            YouTubeMetadataClient.parseShortDescriptionFromHtml(htmlDesc)
+        )
+    }
+
+    @Test
+    fun `youtube interaction failure falls back seamlessly to generateContent`() = runBlocking {
+        val escapedJson = Gson().toJson(validAnalysisJson)
+        var interactionsCalled = 0
+        var generateContentCalled = 0
+
+        val interceptor = Interceptor { chain ->
+            val req = chain.request()
+            val url = req.url.toString()
+            when {
+                req.method == "POST" && url.endsWith("/v1beta/interactions") -> {
+                    interactionsCalled++
+                    Response.Builder()
+                        .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body("""{"id":"int_fail_1","status":"failed"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                req.method == "POST" && url.contains(":generateContent") -> {
+                    generateContentCalled++
+                    val payloadBody = """
+                        {
+                          "candidates": [
+                            {
+                              "content": {
+                                "parts": [{"text": $escapedJson}]
+                              },
+                              "finishReason": "STOP"
+                            }
+                          ],
+                          "usageMetadata": {"totalTokenCount": 510}
+                        }
+                    """.trimIndent()
+                    Response.Builder()
+                        .request(req).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .body(payloadBody.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+                else -> Response.Builder()
+                    .request(req).protocol(Protocol.HTTP_1_1).code(404).message("Not Found")
+                    .body("{}".toResponseBody("application/json".toMediaType())).build()
+            }
+        }
+
+        val client = GeminiFilesClient(
+            client = OkHttpClient.Builder().addInterceptor(interceptor).build(),
+            pollIntervalMs = 1L,
+            delayFn = {}
+        )
+
+        val result = client.analyzeYouTubeVideo(
+            apiKey = "test-key",
+            videoId = "dQw4w9WgXcQ",
+            platform = SourcePlatform.YOUTUBE_SHORT,
+            durationSec = 40,
+            prompt = "Analyze short",
+            storageKey = "yt_dQw4w9WgXcQ"
+        )
+
+        assertEquals(1, interactionsCalled)
+        assertEquals(1, generateContentCalled)
+        assertEquals("PostgreSQL Indexing Deep Dive", result.title)
     }
 }

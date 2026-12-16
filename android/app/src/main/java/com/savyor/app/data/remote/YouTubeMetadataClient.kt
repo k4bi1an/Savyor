@@ -33,6 +33,12 @@ data class YouTubeCoverResult(
     val coverSizeBytes: Long
 )
 
+data class YouTubeExtraDetails(
+    val authorName: String? = null,
+    val authorUrl: String? = null,
+    val description: String? = null
+)
+
 class YouTubeAccessException(message: String) : Exception(message)
 
 interface IYouTubeMetadataClient {
@@ -109,6 +115,57 @@ class YouTubeMetadataClient(
             }
             return null
         }
+
+        fun parseShortDescriptionFromHtml(html: String): String? {
+            if (html.isBlank()) return null
+            val match = Regex(""""shortDescription"\s*:\s*"((?:\\.|[^"\\])*)"""").find(html) ?: return null
+            val escaped = match.groupValues[1]
+            return runCatching {
+                Gson().fromJson("\"$escaped\"", String::class.java)?.trim()?.takeIf { it.isNotBlank() }
+            }.getOrNull()
+        }
+    }
+
+    suspend fun fetchVideoExtraDetails(videoId: String): YouTubeExtraDetails = withContext(Dispatchers.IO) {
+        if (videoId.isBlank()) return@withContext YouTubeExtraDetails()
+        val watchUrl = "https://www.youtube.com/watch?v=$videoId"
+        val oembedUrl = "https://www.youtube.com/oembed?url=$watchUrl&format=json"
+
+        var authorName: String? = null
+        var authorUrl: String? = null
+        var description: String? = null
+
+        runCatching {
+            val req = Request.Builder().url(oembedUrl).header("User-Agent", BROWSER_UA).get().build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val parsed = parseOEmbedJson(resp.body?.string().orEmpty())
+                    authorName = parsed?.authorName?.trim()?.takeIf { it.isNotBlank() }
+                    authorUrl = parsed?.authorUrl?.trim()?.takeIf { it.startsWith("http") }
+                }
+            }
+        }
+
+        runCatching {
+            val req = Request.Builder()
+                .url(watchUrl)
+                .header("User-Agent", BROWSER_UA)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .get()
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val html = resp.body?.string().orEmpty()
+                    description = parseShortDescriptionFromHtml(html)
+                }
+            }
+        }
+
+        YouTubeExtraDetails(
+            authorName = authorName,
+            authorUrl = authorUrl,
+            description = description
+        )
     }
 
     override suspend fun fetchMetadata(videoId: String): YouTubeVideoMetadata = withContext(Dispatchers.IO) {

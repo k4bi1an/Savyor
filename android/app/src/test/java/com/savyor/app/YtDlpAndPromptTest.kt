@@ -88,9 +88,9 @@ class YtDlpAndPromptTest {
             originalCaption = "Jawline routine",
             creatorHandle = "fitness_coach"
         )
-        assertTrue(prompt.contains("3–6 simple, everyday words"))
+        assertTrue(prompt.contains("3 to 6 everyday words"))
         assertTrue(prompt.contains("Chin Tuck Jawline Routine"))
-        assertTrue(prompt.contains("Expensive Uniqlo Outfits"))
+        assertTrue(prompt.contains("Local Postgres Vector DB"))
         assertTrue(prompt.contains("unnamed_products"))
     }
 

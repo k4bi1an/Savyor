@@ -90,6 +90,10 @@ data class StructuredContent(
     @SerializedName("items")
     val items: List<String>? = null,
 
+    // Substantive community tips & alternatives from comments
+    @SerializedName("comment_insights")
+    val commentInsights: List<String>? = null,
+
     // Identified products via reverse image / visual search
     @SerializedName("identified_products")
     val identifiedProducts: List<IdentifiedProduct>? = null,

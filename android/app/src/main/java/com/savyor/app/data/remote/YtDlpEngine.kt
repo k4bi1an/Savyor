@@ -26,7 +26,8 @@ data class ReelDownloadResult(
     val fileSizeBytes: Long,
     val creatorUsername: String = "",
     val imageFiles: List<File> = emptyList(),
-    val isPhotoPost: Boolean = false
+    val isPhotoPost: Boolean = false,
+    val comments: List<String> = emptyList()
 )
 
 interface IReelDownloader {
@@ -69,6 +70,8 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
             return listOf(
                 "--no-playlist" to null,
                 "--write-info-json" to null,
+                "--write-comments" to null,
+                "--extractor-args" to "youtube:max_comments=15,15,0,0",
                 "-f" to format,
                 "-o" to outputTemplate,
                 "--socket-timeout" to "25",
@@ -483,6 +486,7 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
         var creator = ""
         var creatorUsername = ""
         var caption = ""
+        var filteredComments = emptyList<String>()
 
         onProgress(0f, if (isTikTok) "Connecting to TikTok..." else "Connecting to Instagram...")
 
@@ -527,6 +531,17 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
                     .trim()
                 creator = uploader.ifBlank { creatorUsername }
                 caption = json.get("description")?.asString ?: ""
+                val rawComments = json.getAsJsonArray("comments")?.mapNotNull { el ->
+                    runCatching {
+                        val obj = el.asJsonObject
+                        RawReelComment(
+                            author = obj.get("author")?.asString.orEmpty(),
+                            text = obj.get("text")?.asString.orEmpty(),
+                            likeCount = obj.get("like_count")?.asInt ?: 0
+                        )
+                    }.getOrNull()
+                }.orEmpty()
+                filteredComments = CommentFilter.filterSubstantiveComments(rawComments, caption)
             } catch (e: Exception) {
                 Log.w(TAG, "Failed reading info.json for $shortcode: ${e.message}")
             } finally {
@@ -564,7 +579,8 @@ class YtDlpEngine(private val context: Context) : IReelDownloader {
             caption = caption,
             durationMs = elapsed,
             fileSizeBytes = fileSize,
-            creatorUsername = creatorUsername
+            creatorUsername = creatorUsername,
+            comments = filteredComments
         )
     }
 
