@@ -1,8 +1,8 @@
-# Savyor — Complete Feature & Architecture Guide
+# Savyor: Complete Feature & Architecture Guide
 
 **Version:** `3.2.1` (`versionCode 8`) · **Package:** `com.savyor.app` · **Android:** `minSdk 26` (Android 8.0+) / `targetSdk 34`
 
-Savyor is a local-first Android app that turns Instagram Reels, Instagram photo carousels, YouTube videos/Shorts, and TikTok videos into structured, searchable, permanent reference notes — and immediately deletes the downloaded video file so your library uses **0 MB of permanent video storage**.
+Savyor is a local-first Android app that turns Instagram Reels, Instagram photo carousels, YouTube videos/Shorts, and TikTok videos into structured, searchable, permanent reference notes, and immediately deletes the downloaded video file so your library uses **0 MB of permanent video storage**.
 
 ---
 
@@ -74,12 +74,12 @@ When a video or post is queued, `ProcessReelWorker` runs sequentially in the bac
 
 ### Multi-Select Batch Action Bar
 When Multi-Select is active, tapping cards toggles selection and reveals a floating bottom bar with:
-- **Select All** — selects all currently filtered/visible reels.
-- **Category** — batch-move selected reels to any category.
-- **Status** — batch-set status (`UNREAD`, `REVIEWED`, `TRIED`, `ARCHIVED`).
-- **Star** — batch-star selected reels.
-- **Markdown** — copies all selected reels formatted as a clean Markdown bundle to the clipboard.
-- **Trash** — moves all selected reels to Recently Deleted (30-day Trash).
+- **Select All:** selects all currently filtered/visible reels.
+- **Category:** batch-move selected reels to any category.
+- **Status:** batch-set status (`UNREAD`, `REVIEWED`, `TRIED`, `ARCHIVED`).
+- **Star:** batch-star selected reels.
+- **Markdown:** copies all selected reels formatted as a clean Markdown bundle to the clipboard.
+- **Trash:** moves all selected reels to Recently Deleted (30-day Trash).
 
 ### Bottom Floating Pill (`[ Filter | Search or @user | + ]`)
 - **Filter Icon:** Opens the **Filter & Sort** Liquid Crystal sheet (shows a live active-filter badge count).
@@ -93,7 +93,7 @@ When Multi-Select is active, tapping cards toggles selection and reveals a float
 
 ---
 
-## 5. Ask Your Library — Cross-Library AI Assistant (`LibraryAssistantSheet`)
+## 5. Ask Your Library: Cross-Library AI Assistant (`LibraryAssistantSheet`)
 
 - **Query Expansion & Tiered Context:** Before FTS4 runs, Gemini expands the user's question into 6–10 search keywords and synonyms (`expandQueryKeywords`) to catch vocabulary mismatches. It then ranks up to **24** matching completed reels using tiered context (full summaries, takeaways, details, links, and transcript excerpts for the top 4; compact title, summary, and takeaways for ranks 5–24) and displays an honest coverage line (e.g., `"Based on 24 of 31 matching notes"`).
 - **Scope Toggle:** Switch between querying only the active category or **All Reels**.

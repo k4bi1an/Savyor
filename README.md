@@ -62,7 +62,7 @@ Each stage reports progress (`Downloading`, `Uploading`, `Analyzing`, `Capturing
 
 **Comment filtering.** Many reels say "comment LINK and I'll DM it", which fills the comments with `link`, `dm`, `sent`, and `check dm`. `CommentFilter` reads the caption for those triggers, strips matching replies plus generic praise and very short comments, then passes the top remaining comments by likes to Gemini. The useful ones are the corrections ("this overheats, use 5V not 12V") and alternatives, and they end up in a separate Community section of the note.
 
-**Model fallback.** In Auto mode—or when the Gemini 4 Hydrogen option is selected—the app tries `gemini-3.8-flash`, then `gemini-3.5-flash-lite`, and finally `gemini-3.6-flash`. It moves to the next model on rate limits (429), server errors (500–504), rejected or unavailable model responses (400, 404), response truncation (`MAX_TOKENS`), or transient timeouts. Free-tier quotas make single-model setups fragile, so this keeps a bulk import from dying halfway.
+**Model fallback.** In Auto mode (or when the Gemini 4 Hydrogen option is selected), the app tries `gemini-3.8-flash`, then `gemini-3.5-flash-lite`, and finally `gemini-3.6-flash`. It moves to the next model on rate limits (429), server errors (500–504), rejected or unavailable model responses (400, 404), response truncation (`MAX_TOKENS`), or transient timeouts. Free-tier quotas make single-model setups fragile, so this keeps a bulk import from dying halfway.
 
 **Clean English transcripts.** Reels in Tanglish or Hinglish tend to produce transcripts that mix scripts and romanized speech. The prompt forces the main transcript into idiomatic English and keeps the mixed original separately, so you can toggle between them (`EN` / original) on the note.
 
