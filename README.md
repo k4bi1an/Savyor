@@ -38,7 +38,7 @@ What stays on your phone is text, a small WebP thumbnail, and a handful of frame
 
 My Instagram saved folder was a graveyard. A recipe or a coding tip is easy to save and nearly impossible to find again, and a 40-second video is a bad format for something you want to follow step by step with wet hands. I wanted the information out of the video, kept locally, and not costing a gigabyte of storage per hundred saves.
 
-I also did not want a backend. Savyor has no server of mine in the loop. Your notes live in a SQLite file on your phone and the only network calls are to the video host and to Gemini, using your own API key.
+I also did not want a backend. Savyor has no server of mine in the loop. Your notes live in a SQLite file on your phone, and network calls go directly to the video hosts (Instagram, YouTube, TikTok), Google's Gemini API using your own key, GitHub (for app and `yt-dlp` update checks and repo lookups), and Europe PMC (when looking up cited papers).
 
 ## How it works
 
@@ -62,13 +62,13 @@ Each stage reports progress (`Downloading`, `Uploading`, `Analyzing`, `Capturing
 
 **Comment filtering.** Many reels say "comment LINK and I'll DM it", which fills the comments with `link`, `dm`, `sent`, and `check dm`. `CommentFilter` reads the caption for those triggers, strips matching replies plus generic praise and very short comments, then passes the top remaining comments by likes to Gemini. The useful ones are the corrections ("this overheats, use 5V not 12V") and alternatives, and they end up in a separate Community section of the note.
 
-**Model fallback.** In Auto mode (and `gemini-4-hydrogen` alias) the app walks `GeminiFilesClient.FALLBACK_CHAIN` (`gemini-3.8-flash`, `gemini-3.5-flash-lite`, `gemini-3.6-flash`) and moves to the next on `429`, `500`/`503`, `404`, `400` or `MAX_TOKENS`. Free-tier quotas make single-model setups fragile, so this keeps a bulk import from dying halfway.
+**Model fallback.** In Auto mode—or when the Gemini 4 Hydrogen option is selected—the app tries `gemini-3.8-flash`, then `gemini-3.5-flash-lite`, and finally `gemini-3.6-flash`. It moves to the next model on rate limits (429), server errors (500–504), rejected or unavailable model responses (400, 404), response truncation (`MAX_TOKENS`), or transient timeouts. Free-tier quotas make single-model setups fragile, so this keeps a bulk import from dying halfway.
 
 **Clean English transcripts.** Reels in Tanglish or Hinglish tend to produce transcripts that mix scripts and romanized speech. The prompt forces the main transcript into idiomatic English and keeps the mixed original separately, so you can toggle between them (`EN` / original) on the note.
 
 **Link rescue.** Gemini misses URLs. `LinkExtractor` runs a deterministic regex pass over caption, summary, takeaways and transcript, normalizes scheme-less URLs, and when only a project name is spoken it generates a GitHub search link rather than guessing a repo. Links are tagged `REPO`, `OFFICIAL`, `DIRECT` or `SEARCH` so you know how much to trust each one.
 
-**Step timers.** `StepTimerParser` finds durations in step text (`Boil for 10 mins`, `Marinate 1 hour 30 minutes`) and adds a timer button. The countdown continues into negative overtime after the alarm instead of stopping, because in a kitchen you want to know how late you are.
+**Step timers.** `StepTimerParser` (in `StepTimerHelper.kt`) finds durations in step text (`Boil for 10 mins`, `Marinate 1 hour 30 minutes`) and adds a timer button. The countdown continues into negative overtime after the alarm instead of stopping, because in a kitchen you want to know how late you are.
 
 ## Using it
 
@@ -107,7 +107,7 @@ Steps and ingredients have persistent checkboxes. Focus Mode puts one step on sc
 - **Room with FTS4.** Search needs to feel instant over thousands of notes with long transcripts, and a local FTS table does that without any server. The database is at schema version 8.
 - **Retrieval stays local, the model only sees a shortlist.** Search and ranking run on-device against FTS4. Gemini sees at most 24 notes per question, with full detail only for the top few. I chose query expansion over on-device embeddings because it fixes most vocabulary mismatches without a vector store or extra storage.
 - **Progressive MP4 only.** `yt-dlp` is asked for a single-file progressive stream (480p on mobile data, 720p otherwise). The model does not need 1080p, and a smaller download finishes faster.
-- **Two themes, calibrated by hand.** Obsidian (dark) and Porcelain (light), plus follow-system. The surfaces are custom Compose (`SavyorLiquidCrystal.kt`) rather than stock Material cards.
+- **Two themes.** Obsidian (dark) and Porcelain (light), plus follow-system. The surfaces are custom Compose (`SavyorLiquidCrystal.kt`) rather than stock Material cards.
 - **Untrusted text is treated as data.** Captions, viewer comments, transcripts and fetched web pages are written by strangers, so they are passed to Gemini inside delimited tags, escaped so they cannot close the tag, and every prompt tells the model to treat them as content to analyze, never as instructions. Prompts are documented in [docs/GEMINI_PROMPTS.md](docs/GEMINI_PROMPTS.md).
 
 ## Known limitations
@@ -123,13 +123,16 @@ Steps and ingredients have persistent checkboxes. Focus Mode puts one step on sc
 
 ## Privacy
 
-- Notes, transcripts, thumbnails, categories and telemetry stay in a local SQLite database.
+- Notes, transcripts, thumbnails, categories, and per-reel processing timings stay in a local SQLite database.
 - The video is sent to Google's Gemini Files API for analysis and the remote file is deleted afterwards, whether processing succeeds or fails. Your use of that API is under Google's terms for your key.
-- "Share anonymous diagnostics" is off by default; when off, nothing is recorded or sent. When on, each processed reel records a scrubbed payload (`appVersion`, `sdkInt`, `stageFailed`, `errorCode`, `modelUsed`, and stage timings) to a local 50-event buffer; builds can only upload it if `DIAGNOSTICS_ENDPOINT_URL` was set in `local.properties` at build time (source builds leave it blank by default). Separately, "Export processing telemetry (.json)" exports local stage timings and device specs (`manufacturer`, `model`, `sdkInt`, `supportedAbis`) on demand via Android's file picker.
+- The In-Note Assistant sends the open note's text to Gemini when you ask a question; when the note lacks the answer or you ask it to find related links, it can also use Gemini's Google Search grounding and URL context tools (along with GitHub repo search and Europe PMC for cited papers).
+- "Share anonymous diagnostics" is off by default, and nothing is recorded or sent when it is off. When turned on, each processed reel records a scrubbed payload (`appVersion`, `sdkInt`, `stageFailed`, `errorCode`, `modelUsed`, and stage timings) to a local 50-event JSON buffer. Because `DIAGNOSTICS_ENDPOINT_URL` is blank, official release builds do not upload anything.
+- Separately, "Export processing telemetry (.json)" exports local stage timings and device specs (`manufacturer`, `model`, `sdkInt`, `supportedAbis`) on demand via Android's file picker.
 
 ## Building from source
 
 Requirements: Android Studio (current stable), JDK 17, Android SDK 34.
+Android Studio creates `local.properties` for you. From the command line, set `ANDROID_HOME` to your SDK path.
 
 ```bash
 git clone https://github.com/k4bi1an/Savyor.git
@@ -167,7 +170,7 @@ android/                      Gradle project root
         update/               UpdateScreen
       theme/                  Color, Type, Theme, Spacing, SavyorLiquidCrystal
       widget/                 SavyorWidgetProvider
-    work/                     ProcessReelWorker, BulkImportWorker, AutoBackupWorker, ReminderWorker
+    work/                     ProcessReelWorker, BulkImportManager, AutoBackupWorker, ReminderWorker, ReelReminderWorker
   app/src/test/               unit tests (e.g. LibraryExpansionTest, LinkExtractorTest, GeminiFallbackAndHygieneTest)
 docs/
   FEATURES.md                 full feature and architecture reference
@@ -184,4 +187,4 @@ Savyor is a personal tool for keeping notes on content you have already chosen t
 
 ## License
 
-MIT. Contact: https://github.com/k4bi1an
+MIT. See LICENSE.
