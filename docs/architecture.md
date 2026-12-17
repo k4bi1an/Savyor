@@ -3,7 +3,7 @@
 ## Processing Pipeline
 
 ```
-Share Sheet / + Button / Widget / BulkImportWorker
+Share Sheet / + Button / Widget / BulkImportManager
         |
         v
 ProcessReelWorker (WorkManager, UniqueWork per shortcode)
@@ -45,5 +45,5 @@ ProcessReelWorker (WorkManager, UniqueWork per shortcode)
 
 - `ProcessReelWorker` runs as unique work (`process_reel_<shortcode>`) with `ExistingWorkPolicy.KEEP` (or `REPLACE` on explicit Retry).
 - `LibraryViewModel.reconcileStalledJobs()` (called on startup and Pull-to-Refresh) checks WorkManager state for any reel stuck in `QUEUED`/`DOWNLOADING`/`UPLOADING`/`ANALYZING`/`FRAMES` whose worker is missing, cancelled, or failed, and transitions it to `FAILED` with a retryable error message.
-- `BulkImportWorker` processes URLs sequentially with 20-second pacing, persists remaining URLs in `BulkImportState` on HTTP 429 or user pause, and supports Resume and Cancel.
+- `BulkImportManager` processes URLs sequentially with 20-second pacing, persists remaining URLs in `BulkImportState` on HTTP 429 or user pause, and supports Resume and Cancel.
 - `AutoBackupWorker` runs weekly (`ExistingPeriodicWorkPolicy.UPDATE`) to write a `.zip` to the user's SAF folder, keep the last 3 archives, and purge Trash items older than 30 days.

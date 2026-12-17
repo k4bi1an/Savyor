@@ -36,9 +36,9 @@ What stays on your phone is text, a small WebP thumbnail, and a handful of frame
 
 ## Why I built it
 
-My Instagram saved folder was a graveyard. A recipe or a coding tip is easy to save and nearly impossible to find again, and a 40-second video is a bad format for something you want to follow step by step with wet hands. I wanted the information out of the video, kept locally, and not costing a gigabyte of storage per hundred saves.
+Saving a reel takes one tap, and that is the problem. Recipes, commands and tool recommendations pile up in a saved folder, and a week later you can't remember which reel had the thing you need. A 40-second video is also an awkward format for something you want to follow step by step.
 
-I also did not want a backend. Savyor has no server of mine in the loop. Your notes live in a SQLite file on your phone, and network calls go directly to the video hosts (Instagram, YouTube, TikTok), Google's Gemini API using your own key, GitHub (for app and `yt-dlp` update checks and repo lookups), and Europe PMC (when looking up cited papers).
+Savyor pulls the useful part out once, when you save it, and keeps it as text you can search. I wanted that without storing gigabytes of video and without running a service of my own, so there is no account and no server that handles your notes. They live in a SQLite database on your phone, and the analysis uses your own Gemini API key.
 
 ## How it works
 

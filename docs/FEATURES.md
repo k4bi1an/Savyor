@@ -89,7 +89,7 @@ When Multi-Select is active, tapping cards toggles selection and reveals a float
 
 ### Pull-to-Refresh & Bulk Import Controls
 - **Pull-to-Refresh:** Swipe down on the library feed (unclipped indicator even on deep pulls) to reconcile stalled background jobs, clear Coil's image memory cache, and refresh Home Widgets.
-- **Bulk Import Banner (`BulkImportWorker`):** Shows live sequential Wi-Fi progress (`20s` pacing, auto-pauses on HTTP `429`) with **Pause**, **Resume**, and **Cancel** buttons directly on the banner.
+- **Bulk Import Banner (`BulkImportManager`):** Shows live sequential Wi-Fi progress (`20s` pacing, auto-pauses on HTTP `429`) with **Pause**, **Resume**, and **Cancel** buttons directly on the banner.
 
 ---
 
@@ -123,7 +123,7 @@ When Multi-Select is active, tapping cards toggles selection and reveals a float
 - **Links:** Tappable cards tagged `REPO`, `OFFICIAL`, `DIRECT`, or `SEARCH`, with a **Copy Link** button and **Summarize Link** button (opens the in-note assistant).
 - **Structured Notes & Interactive Checklists:**
   - Persists per-item checkmarks (`checked_items_json`) on **Ingredients**, **Steps**, **Exercises**, **Commands** (with 1-tap Copy), and **Items**.
-  - **Inbuilt Step Timers (`StepTimerParser`):** Any step containing a wait duration (e.g., `Boil for 10 mins`, `Rest 45 sec`, `Marinate 1 hour 30 minutes`) displays a visible **Timer** button (`⏱ 10m`). Starting it shows a floating live countdown pill that plays the default system **Alarm** when reaching `00:00` and continues counting into **negative overtime** (`-00:01`, `-00:02`, ...) until stopped or dismissed.
+  - **Inbuilt Step Timers (`StepTimerParser` in `StepTimerHelper.kt`):** Any step containing a wait duration (e.g., `Boil for 10 mins`, `Rest 45 sec`, `Marinate 1 hour 30 minutes`) displays a visible **Timer** button (`⏱ 10m`). Starting it shows a floating live countdown pill that plays the default system **Alarm** when reaching `00:00` and continues counting into **negative overtime** (`-00:01`, `-00:02`, ...) until stopped or dismissed.
   - **Focus Mode (`FocusModeDialog`):** Launches a full-screen step-by-step `HorizontalPager` with **`FLAG_KEEP_SCREEN_ON`**, progress bar, step checkboxes, step timers, Previous/Next navigation, and a final **Mark Tried** button.
 - **Community Alternatives & Tips:** Displays commenter-suggested alternatives, pros & cons, and corrections filtered from DM-bait spam.
 - **My Note:** Tap to write personal observations or tweaks with a sticky `Editing note` / `Cancel` / `Save note` bar docked cleanly above the keyboard.
