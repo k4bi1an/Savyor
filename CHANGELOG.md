@@ -1,11 +1,6 @@
 # Changelog
 
 ## 3.2.1
-- Hardened Gemini extraction, Ask Your Library, and In-Note Assistant prompts with delimited untrusted-text tags and narrowed tag escaping (`GeminiPromptBuilder`)
-- Added grounded search support in `InNoteAssistantClient`, `ErrorMessageMapper` user-facing error mapping, and `CommentFilter` improvements
-- Bumped `versionCode` to 8 (`3.2.1`)
-
-## 3.2.0
 - Added Ask Your Library cross-library assistant with query expansion (6-10 synonyms), 24-note tiered context, coverage indicator, clickable saved-note chips, and clickable web links
 - Added persistent interactive checklists on steps, ingredients, exercises, commands, and items
 - Added Focus Mode with `FLAG_KEEP_SCREEN_ON`, step progress bar, and Mark Tried completion
@@ -16,6 +11,8 @@
 - Added `yt-dlp` comment extraction + `CommentFilter` for commenter alternatives and pros/cons while stripping DM-bait
 - Enforced pure English `EN` transcripts separate from mixed/native `original_transcript`
 - Updated onboarding tutorial and configured it to display on first install and app updates
+- Hardened Gemini extraction, Ask Your Library, and In-Note Assistant prompts with delimited untrusted-text tags and narrowed tag escaping (`GeminiPromptBuilder`)
+- Added grounded search support in `InNoteAssistantClient` and `ErrorMessageMapper` user-facing error mapping
 
 ## 3.0.0
 - Added multi-platform support for Instagram Reels/carousels, YouTube videos/Shorts, and TikTok

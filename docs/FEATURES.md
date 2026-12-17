@@ -1,6 +1,6 @@
 # Savyor — Complete Feature & Architecture Guide
 
-**Version:** `3.2.0` (`versionCode 7`) · **Package:** `com.savyor.app` · **Android:** `minSdk 26` (Android 8.0+) / `targetSdk 34`
+**Version:** `3.2.1` (`versionCode 8`) · **Package:** `com.savyor.app` · **Android:** `minSdk 26` (Android 8.0+) / `targetSdk 34`
 
 Savyor is a local-first Android app that turns Instagram Reels, Instagram photo carousels, YouTube videos/Shorts, and TikTok videos into structured, searchable, permanent reference notes — and immediately deletes the downloaded video file so your library uses **0 MB of permanent video storage**.
 
