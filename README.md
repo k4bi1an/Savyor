@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/k4bi1an/Savyor/releases">Download APK</a> ·
+  <a href="https://github.com/k4bi1an/Savyor/releases/latest">Download APK</a> ·
   <a href="#how-it-works">How it works</a> ·
   <a href="#design-decisions">Design decisions</a> ·
   <a href="#building-from-source">Build</a>
@@ -152,30 +152,42 @@ Key dependencies: Jetpack Compose, Room (FTS4), WorkManager, `youtubedl-android`
 android/                      Gradle project root
   app/src/main/java/com/savyor/app/
     data/
-      local/                  SavyorDatabase (v8), ReelDao, EncryptedSettingsManager, BackupRestoreManager
-        entity/               ReelEntity, CategoryEntity, CategoryCorrectionEntity, ReelFtsEntity
-      remote/                 YtDlpEngine, CommentFilter, GeminiFilesClient, GeminiPromptBuilder,
-                              LibraryAssistantClient, InNoteAssistantClient, LinkExtractor, FrameExtractor,
-                              ImageCompressor, ErrorMessageMapper, AppUpdateManager
-    domain/model/             GeminiModelSchema (StructuredContent, GeminiReelAnalysis)
+      local/                  SavyorDatabase (v8), ReelDao,
+                              EncryptedSettingsManager, BackupRestoreManager
+        entity/               ReelEntity, CategoryEntity, ReelFtsEntity,
+                              CategoryCorrectionEntity
+      remote/                 YtDlpEngine, CommentFilter, GeminiFilesClient,
+                              GeminiPromptBuilder, LibraryAssistantClient,
+                              InNoteAssistantClient, LinkExtractor,
+                              FrameExtractor, ImageCompressor,
+                              ErrorMessageMapper, AppUpdateManager
+    domain/model/             GeminiModelSchema
+                              (StructuredContent, GeminiReelAnalysis)
     ui/
-      components/             BulkImportSheet, StatusBadge, SavyorEmblem, MotionComponents
+      components/             BulkImportSheet, StatusBadge, SavyorEmblem,
+                              MotionComponents
       navigation/             Screen routes
       screens/
-        categories/           ManageCategoriesScreen, ManageCategoriesViewModel
-        detail/               ReelDetailScreen, ReelDetailViewModel, StepTimerHelper, InNoteAssistantSheet
-        library/              LibraryScreen, LibraryViewModel, LibraryAssistantSheet, CategoryDragMath
+        categories/           ManageCategoriesScreen,
+                              ManageCategoriesViewModel
+        detail/               ReelDetailScreen, ReelDetailViewModel,
+                              StepTimerHelper, InNoteAssistantSheet
+        library/              LibraryScreen, LibraryViewModel,
+                              LibraryAssistantSheet, CategoryDragMath
         onboarding/           OnboardingScreen
         settings/             SettingsScreen, SettingsViewModel
         update/               UpdateScreen
       theme/                  Color, Type, Theme, Spacing, SavyorLiquidCrystal
       widget/                 SavyorWidgetProvider
-    work/                     ProcessReelWorker, BulkImportManager, AutoBackupWorker, ReminderWorker, ReelReminderWorker
-  app/src/test/               unit tests (e.g. LibraryExpansionTest, LinkExtractorTest, GeminiFallbackAndHygieneTest)
+    work/                     ProcessReelWorker, BulkImportManager,
+                              AutoBackupWorker, ReminderWorker,
+                              ReelReminderWorker
+  app/src/test/               unit tests (e.g. LibraryExpansionTest,
+                              LinkExtractorTest, GeminiFallbackAndHygieneTest)
 docs/
   FEATURES.md                 full feature and architecture reference
   GEMINI_PROMPTS.md           every Gemini prompt and system instruction
-  architecture.md             pipeline, Room schema, fallback & WorkManager resume notes
+  architecture.md             pipeline, Room schema, fallback & resume notes
   images/                     README assets
 ```
 
